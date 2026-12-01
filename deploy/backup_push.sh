@@ -16,7 +16,7 @@ set -euo pipefail
 # freeradius1 and freeradius2); each push is independent, so one CM4 being
 # down doesn't block the other's backup.
 BACKUP_HOSTS=(
-    "topline-freeradius1:192.168.13.54"
+    "certmanager-backup:192.168.13.54"
     "certmanager-backup:192.168.13.102"
 )
 BACKUP_KEY="/srv/data/backup_id_ed25519"
