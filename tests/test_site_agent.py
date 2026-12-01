@@ -49,6 +49,8 @@ def _make_cfg(tmp_path):
     cfg.radius_group = "freerad"
     cfg.clients_conf_dir = tmp_path / "policy" / "clients.d"
     cfg.clients_conf_filename = "aps_hub_managed.conf"
+    cfg.agent_install_dir = tmp_path / "agent-install"
+    cfg.agent_install_dir.mkdir(parents=True, exist_ok=True)
     return cfg
 
 
@@ -577,6 +579,109 @@ def test_radius_adapter_fetch_404_is_noop(tmp_path, monkeypatch):
     )
 
     assert site_agent.fetch_and_install_radius_adapter(cfg, MagicMock()) is True
+
+
+def _make_agent_bundle_tarball():
+    import io
+    import tarfile
+
+    members = {
+        "site_agent.py": b"x = 1\n",
+        "app/db.py": b"y = 2\n",
+        "app/site_policy.py": b"z = 3\n",
+    }
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for name, data in members.items():
+            info = tarfile.TarInfo(name=name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def test_agent_bundle_fetch_installs_on_200(tmp_path, monkeypatch):
+    cfg = _make_cfg(tmp_path)
+    cfg.state_dir.mkdir()
+    priv = _pin_adapter_pub_key(cfg)
+    content = _make_agent_bundle_tarball()
+    envelope = site_policy.sign_code_bundle(content, version="abc1234", private_key=priv, bundle_type="agent_bundle")
+    response = MagicMock(status_code=200, json=lambda: envelope)
+    monkeypatch.setattr(site_agent, "_hub_request", lambda *a, **k: response)
+    monkeypatch.setattr(site_agent, "_selfcheck_staged_agent", lambda staged_dir: (True, "ok"))
+
+    assert site_agent.fetch_and_install_agent_update(cfg, MagicMock()) is True
+    assert (cfg.agent_install_dir / "site_agent.py").read_bytes() == b"x = 1\n"
+    assert (cfg.agent_install_dir / "app" / "db.py").read_bytes() == b"y = 2\n"
+    assert (cfg.state_dir / "agent_version.txt").read_text() == "abc1234"
+    assert site_agent._read_agent_version(cfg) == "abc1234"
+
+
+def test_agent_bundle_fetch_rejects_forged_signature(tmp_path, monkeypatch):
+    cfg = _make_cfg(tmp_path)
+    cfg.state_dir.mkdir()
+    _pin_adapter_pub_key(cfg)
+    other_priv, _ = site_policy.generate_policy_signing_key()
+    content = _make_agent_bundle_tarball()
+    envelope = site_policy.sign_code_bundle(content, version="v1", private_key=other_priv, bundle_type="agent_bundle")
+    response = MagicMock(status_code=200, json=lambda: envelope)
+    monkeypatch.setattr(site_agent, "_hub_request", lambda *a, **k: response)
+
+    assert site_agent.fetch_and_install_agent_update(cfg, MagicMock()) is False
+    assert not (cfg.agent_install_dir / "site_agent.py").exists()
+
+
+def test_agent_bundle_fetch_304_is_noop(tmp_path, monkeypatch):
+    cfg = _make_cfg(tmp_path)
+    cfg.state_dir.mkdir()
+    response = MagicMock(status_code=304)
+    monkeypatch.setattr(site_agent, "_hub_request", lambda *a, **k: response)
+
+    assert site_agent.fetch_and_install_agent_update(cfg, MagicMock()) is True
+    assert not (cfg.agent_install_dir / "site_agent.py").exists()
+
+
+def test_agent_bundle_fetch_does_not_install_when_selfcheck_fails(tmp_path, monkeypatch):
+    cfg = _make_cfg(tmp_path)
+    cfg.state_dir.mkdir()
+    priv = _pin_adapter_pub_key(cfg)
+    content = _make_agent_bundle_tarball()
+    envelope = site_policy.sign_code_bundle(content, version="v1", private_key=priv, bundle_type="agent_bundle")
+    response = MagicMock(status_code=200, json=lambda: envelope)
+    monkeypatch.setattr(site_agent, "_hub_request", lambda *a, **k: response)
+    monkeypatch.setattr(site_agent, "_selfcheck_staged_agent", lambda staged_dir: (False, "ImportError: boom"))
+
+    assert site_agent.fetch_and_install_agent_update(cfg, MagicMock()) is False
+    assert not (cfg.agent_install_dir / "site_agent.py").exists()
+
+
+def test_agent_bundle_fetch_rejects_bundle_missing_a_member(tmp_path, monkeypatch):
+    import io
+    import tarfile
+
+    cfg = _make_cfg(tmp_path)
+    cfg.state_dir.mkdir()
+    priv = _pin_adapter_pub_key(cfg)
+
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        info = tarfile.TarInfo(name="site_agent.py")
+        data = b"x = 1\n"
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    content = buf.getvalue()
+
+    envelope = site_policy.sign_code_bundle(content, version="v1", private_key=priv, bundle_type="agent_bundle")
+    response = MagicMock(status_code=200, json=lambda: envelope)
+    monkeypatch.setattr(site_agent, "_hub_request", lambda *a, **k: response)
+
+    assert site_agent.fetch_and_install_agent_update(cfg, MagicMock()) is False
+    assert not (cfg.agent_install_dir / "site_agent.py").exists()
+
+
+def test_read_agent_version_falls_back_when_never_updated(tmp_path):
+    cfg = _make_cfg(tmp_path)
+    cfg.state_dir.mkdir()
+    assert site_agent._read_agent_version(cfg) == site_agent.AGENT_VERSION_FALLBACK
 
 
 def test_run_once_verifies_against_hub_ca_bundle(tmp_path, monkeypatch):

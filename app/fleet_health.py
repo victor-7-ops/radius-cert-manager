@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime
 import enum
+import os
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -19,15 +20,16 @@ CRITICAL_CERT_DAYS_REMAINING = 14
 SILENT_MISSED_INTERVALS = 3
 WARN_MISSED_INTERVALS = 1
 
-# Hub's own idea of "current" -- must be bumped by hand alongside
-# deploy/agent/site_agent.py's AGENT_VERSION. Task P2's whole point is a
-# box silently running stale code because nobody remembered to re-copy
-# it; this constant has the exact same failure mode one level up (forget
-# to bump this and every box looks "current" after a real bump). Kept
-# anyway because the alternative -- the hub fetching version info from
-# git at runtime -- is more moving parts than a 19-site fleet justifies
-# today.
-CURRENT_AGENT_VERSION = "1.0.0"
+# Hub's own idea of "current". W2 (1 Dec 2026): this used to be a second
+# hand-bumped constant, duplicated from deploy/agent/site_agent.py's
+# AGENT_VERSION -- forget to bump either half and every box looks
+# "current" (or every box looks stale) regardless of what's actually
+# running. Both sides now derive from the same GIT_SHA the hub already
+# reports at startup (app/main.py): GET /api/site/agent-bundle serves it
+# as the bundle's version, the agent installs and reports back whatever
+# version it actually pulled, and this just compares against the hub's
+# own current value. One source of truth, no second constant to forget.
+CURRENT_AGENT_VERSION = os.environ.get("GIT_SHA", "unknown")
 
 
 class SiteStatus(str, enum.Enum):

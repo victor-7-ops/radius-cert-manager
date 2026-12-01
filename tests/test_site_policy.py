@@ -134,6 +134,34 @@ def test_sign_verify_code_bundle_roundtrip():
     assert payload["sha256"] == hashlib.sha256(content).hexdigest()
 
 
+def test_sign_verify_agent_bundle_roundtrip():
+    priv, _ = site_policy.generate_policy_signing_key()
+    pub = priv.public_key()
+    content = b"a fake tarball\n"
+
+    envelope = site_policy.sign_code_bundle(content, version="deadbeef", private_key=priv, bundle_type="agent_bundle")
+    payload = site_policy.verify_code_bundle_envelope(envelope, pub, bundle_type="agent_bundle")
+
+    assert payload["type"] == "agent_bundle"
+    assert payload["version"] == "deadbeef"
+    assert payload["content_bytes"] == content
+
+
+def test_verify_code_bundle_rejects_wrong_bundle_type():
+    priv, _ = site_policy.generate_policy_signing_key()
+    pub = priv.public_key()
+    envelope = site_policy.sign_code_bundle(b"content", version="v1", private_key=priv, bundle_type="agent_bundle")
+
+    with pytest.raises(site_policy.PolicySchemaError):
+        site_policy.verify_code_bundle_envelope(envelope, pub, bundle_type="radius_adapter")
+
+
+def test_sign_code_bundle_rejects_unknown_bundle_type():
+    priv, _ = site_policy.generate_policy_signing_key()
+    with pytest.raises(ValueError):
+        site_policy.sign_code_bundle(b"content", version="v1", private_key=priv, bundle_type="not_a_real_type")
+
+
 def test_verify_code_bundle_rejects_wrong_key():
     priv, _ = site_policy.generate_policy_signing_key()
     other_priv, _ = site_policy.generate_policy_signing_key()
@@ -325,4 +353,32 @@ def test_site_radius_adapter_pull_api(site_test_setup):
     assert b"def post_auth" in payload["content_bytes"]
 
     resp_304 = client.get("/api/site/radius-adapter", headers={**headers, "If-None-Match": etag})
+    assert resp_304.status_code == 304
+
+
+def test_site_agent_bundle_pull_api(site_test_setup):
+    s = site_test_setup
+    client = s["client"]
+    headers = {"Authorization": f"Bearer {s['token']}"}
+
+    resp = client.get("/api/site/agent-bundle", headers=headers)
+    assert resp.status_code == 200
+    etag = resp.headers.get("ETag")
+    assert etag
+    envelope = resp.json()
+
+    payload = site_policy.verify_code_bundle_envelope(envelope, s["pub_key"], bundle_type="agent_bundle")
+    assert payload["type"] == "agent_bundle"
+    assert payload["sha256"] == etag
+
+    import io
+    import tarfile
+
+    with tarfile.open(fileobj=io.BytesIO(payload["content_bytes"]), mode="r:gz") as tar:
+        names = set(tar.getnames())
+        assert {"site_agent.py", "app/db.py", "app/site_policy.py"}.issubset(names)
+        site_agent_src = tar.extractfile("site_agent.py").read()
+        assert b"def fetch_and_install_agent_update" in site_agent_src
+
+    resp_304 = client.get("/api/site/agent-bundle", headers={**headers, "If-None-Match": etag})
     assert resp_304.status_code == 304

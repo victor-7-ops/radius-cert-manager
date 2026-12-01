@@ -99,6 +99,7 @@ class RouteDeps:
     peek_pending_batch: callable
     settings: Settings
     git_sha: str
+    agent_source_dir: Path
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -452,6 +453,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         peek_pending_batch=peek_pending_batch,
         settings=settings,
         git_sha=git_sha,
+        agent_source_dir=BASE_DIR.parent,
     )
 
     templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))

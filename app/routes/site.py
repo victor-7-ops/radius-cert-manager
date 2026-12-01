@@ -7,12 +7,31 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import io
 import json
+import tarfile
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 
 from app import ap_secrets, cert_service, db, rate_limit, site_policy
+
+# Files a site agent needs to run itself (deploy/agent/README.md's Install
+# section) -- (source path relative to repo root, path inside the tarball).
+# Keep in sync with that README if the agent ever needs another app module.
+AGENT_BUNDLE_FILES = [
+    ("deploy/agent/site_agent.py", "site_agent.py"),
+    ("app/db.py", "app/db.py"),
+    ("app/site_policy.py", "app/site_policy.py"),
+]
+
+
+def _build_agent_bundle_tarball(source_dir) -> bytes:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+        for src_rel, arcname in AGENT_BUNDLE_FILES:
+            tar.add(str(source_dir / src_rel), arcname=arcname)
+    return buf.getvalue()
 
 
 def _now() -> datetime.datetime:
@@ -230,6 +249,41 @@ def get_router(deps) -> APIRouter:
 
         priv_key, _ = site_policy.get_or_create_policy_signing_key(deps.pki_path)
         envelope = site_policy.sign_code_bundle(content, version=content_sha256[:12], private_key=priv_key)
+
+        return Response(content=json.dumps(envelope).encode("utf-8"), media_type="application/json", headers={"ETag": etag})
+
+    @router.get("/agent-bundle")
+    def get_agent_bundle(
+        request: Request,
+        site: db.Site = Depends(deps.require_site),
+    ):
+        """Serves the hub's own currently-deployed site_agent.py + the two
+        app modules it imports (W2, HANDOFF-FLEET.md's hand-copy agent
+        deploy problem), tarred and signed the same way as the radius
+        adapter above -- one key, one trust model, for every pull-only
+        code path a site agent has. version is the hub's own GIT_SHA, so
+        app/fleet_health.py's staleness check and this route always agree
+        on what 'current' means without a second hand-bumped constant."""
+        _enforce_rate_limit(site, "agent_bundle", (30, 60.0))
+        session = deps.get_db_session()
+
+        content = _build_agent_bundle_tarball(deps.agent_source_dir)
+        content_sha256 = hashlib.sha256(content).hexdigest()
+        etag = content_sha256
+
+        db.audit(
+            session, actor=f"site:{site.radius_cn}", action="agent_bundle.pull", target=site.radius_cn,
+            detail=f"sha256={etag[:16]} git_sha={deps.git_sha}", subsidiary=site.subsidiary, site_id=site.id,
+        )
+        session.commit()
+
+        if request.headers.get("if-none-match") == etag:
+            return Response(status_code=status.HTTP_304_NOT_MODIFIED, headers={"ETag": etag})
+
+        priv_key, _ = site_policy.get_or_create_policy_signing_key(deps.pki_path)
+        envelope = site_policy.sign_code_bundle(
+            content, version=deps.git_sha, private_key=priv_key, bundle_type="agent_bundle"
+        )
 
         return Response(content=json.dumps(envelope).encode("utf-8"), media_type="application/json", headers={"ETag": etag})
 

@@ -363,15 +363,21 @@ def verify_policy_envelope(
 
 
 CODE_BUNDLE_SCHEMA_VERSION = 1
+CODE_BUNDLE_TYPES = frozenset({"radius_adapter", "agent_bundle"})
 
 
-def sign_code_bundle(content: bytes, version: str, private_key: ed25519.Ed25519PrivateKey) -> dict:
-    """Signs a code bundle (e.g. the FreeRADIUS adapter source) with the same
-    Ed25519 key used for policy signing, so sites need only one pinned
-    public key. Returns the transport envelope."""
+def sign_code_bundle(
+    content: bytes, version: str, private_key: ed25519.Ed25519PrivateKey, bundle_type: str = "radius_adapter"
+) -> dict:
+    """Signs a code bundle (the FreeRADIUS adapter source, or the agent's
+    own tarball for self-update) with the same Ed25519 key used for policy
+    signing, so sites need only one pinned public key. Returns the
+    transport envelope."""
+    if bundle_type not in CODE_BUNDLE_TYPES:
+        raise ValueError(f"unknown code bundle type {bundle_type!r}")
     payload = {
         "schema_version": CODE_BUNDLE_SCHEMA_VERSION,
-        "type": "radius_adapter",
+        "type": bundle_type,
         "version": version,
         "sha256": hashlib.sha256(content).hexdigest(),
         "content_base64": base64.b64encode(content).decode("ascii"),
@@ -379,9 +385,14 @@ def sign_code_bundle(content: bytes, version: str, private_key: ed25519.Ed25519P
     return sign_policy_payload(payload, private_key)
 
 
-def verify_code_bundle_envelope(envelope: dict, public_key: ed25519.Ed25519PublicKey) -> dict:
+def verify_code_bundle_envelope(
+    envelope: dict, public_key: ed25519.Ed25519PublicKey, bundle_type: str = "radius_adapter"
+) -> dict:
     """Verifies Ed25519 signature on a code-bundle envelope and returns the
-    payload dict with decoded, hash-checked content under 'content_bytes'."""
+    payload dict with decoded, hash-checked content under 'content_bytes'.
+    Rejects an envelope of the wrong bundle_type outright — an agent
+    bundle must never be accepted where an adapter bundle was expected,
+    or vice versa, even though both are signed by the same key."""
     if not isinstance(envelope, dict):
         raise PolicyEnvelopeError("Envelope must be a JSON dictionary")
 
@@ -410,8 +421,8 @@ def verify_code_bundle_envelope(envelope: dict, public_key: ed25519.Ed25519Publi
 
     if payload.get("schema_version") != CODE_BUNDLE_SCHEMA_VERSION:
         raise PolicySchemaError(f"Unsupported code bundle schema version {payload.get('schema_version')}")
-    if payload.get("type") != "radius_adapter":
-        raise PolicySchemaError(f"Unexpected bundle type {payload.get('type')!r}")
+    if payload.get("type") != bundle_type:
+        raise PolicySchemaError(f"Expected bundle type {bundle_type!r}, got {payload.get('type')!r}")
 
     try:
         content = base64.b64decode(payload["content_base64"], validate=True)

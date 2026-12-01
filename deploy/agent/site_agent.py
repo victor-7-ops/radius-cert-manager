@@ -28,11 +28,14 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import io
 import json
 import logging
 import os
+import shutil
 import subprocess
 import sys
+import tarfile
 import time
 import uuid
 from pathlib import Path
@@ -47,7 +50,19 @@ except ImportError:
 logger = logging.getLogger("site_agent")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
-AGENT_VERSION = "1.0.0"
+# Fallback for a box that has never been updated through
+# fetch_and_install_agent_update -- a real install reports whatever
+# version it actually pulled (see _read_agent_version), not this.
+AGENT_VERSION_FALLBACK = "1.0.0"
+
+
+def _read_agent_version(cfg: "Config") -> str:
+    version_file = cfg.state_dir / "agent_version.txt"
+    if version_file.exists():
+        value = version_file.read_text(encoding="utf-8").strip()
+        if value:
+            return value
+    return AGENT_VERSION_FALLBACK
 
 
 class Config:
@@ -76,6 +91,11 @@ class Config:
         self.request_timeout = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "30"))
         self.hub_ca_bundle = _require_ca_bundle()
         self.policy_public_key_file = _require_file_env("POLICY_PUBLIC_KEY_FILE")
+        # Where this script itself (and the app/ it imports) actually lives
+        # -- resolved at runtime, not hardcoded, so self-update
+        # (fetch_and_install_agent_update) writes to wherever it was
+        # actually invoked from rather than assuming /opt/certmanager-agent.
+        self.agent_install_dir = Path(__file__).resolve().parent
 
 
 def _require_env(name: str) -> str:
@@ -523,6 +543,13 @@ def run_once(cfg: Config) -> int:
     session.verify = cfg.hub_ca_bundle
     headers = {"Authorization": f"Bearer {cfg.token}"}
 
+    # Checked first, before anything else this pass does: a verified
+    # install here only ever takes effect on the NEXT scheduled run (this
+    # process already has the old code loaded in memory), so there's no
+    # ordering hazard with the rest of this pass using newly-written files
+    # mid-run.
+    fetch_and_install_agent_update(cfg, session)
+
     reported_crl_sha256 = _sha256_file(cfg.cert_dir / cfg.crl_filename)
     server_cert_path = cfg.cert_dir / cfg.server_cert_filename
     server_cert_serial = _server_cert_serial(server_cert_path) if server_cert_path.exists() else None
@@ -535,7 +562,7 @@ def run_once(cfg: Config) -> int:
             "POST",
             "/api/site/checkin",
             json={
-                "agent_version": AGENT_VERSION,
+                "agent_version": _read_agent_version(cfg),
                 "freeradius_ok": freeradius_ok,
                 "crl_sha256": reported_crl_sha256,
                 "server_cert_serial": server_cert_serial,
@@ -678,7 +705,7 @@ def _send_policy_ack(cfg: Config, session: requests.Session, revision: int, payl
                 "payload_hash": payload_hash,
                 "success": success,
                 "detail": detail,
-                "agent_version": AGENT_VERSION,
+                "agent_version": _read_agent_version(cfg),
             },
             headers=headers,
             timeout=cfg.request_timeout,
@@ -759,6 +786,154 @@ def fetch_and_install_radius_adapter(cfg: Config, session: requests.Session) -> 
     return False
 
 
+AGENT_BUNDLE_MEMBERS = ["site_agent.py", "app/db.py", "app/site_policy.py"]
+
+
+def _selfcheck_staged_agent(staged_dir: Path) -> tuple[bool, str]:
+    """Runs the staged tree's own --selfcheck in a subprocess with
+    PYTHONPATH set to it, exactly as the live systemd unit would invoke
+    it (same PYTHONPATH=<install dir> pattern as site-agent.service) --
+    proves the staged files import cleanly (app.db's SQLAlchemy models,
+    app.site_policy's crypto imports) before anything live is touched. A
+    bad bundle fails here, in a directory nothing reads from yet, never
+    as a half-broken live install."""
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(staged_dir)
+    result = subprocess.run(
+        [sys.executable, str(staged_dir / "site_agent.py"), "--selfcheck"],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+    return result.returncode == 0, (result.stdout + result.stderr)[-2000:]
+
+
+def fetch_and_install_agent_update(cfg: Config, session: requests.Session) -> bool:
+    """Pulls the hub's signed tarball of site_agent.py + the app/ modules
+    it imports and installs it if changed (W2, closing the hand-copy
+    agent deploy problem). Verified the same way as the policy and radius
+    adapter -- Ed25519 signature, then a syntax + import self-check of
+    the staged tree in complete isolation from the live install -- before
+    anything is swapped in. A bundle that fails either check is simply
+    not installed; the box keeps running whatever it was already running,
+    which the next check-in already surfaces via a stale agent_version if
+    that ever matters. No restart: this is a oneshot timer invocation, not
+    a daemon, so the next scheduled run picks up the new code on its own."""
+    headers = {"Authorization": f"Bearer {cfg.token}"}
+    hash_file = cfg.state_dir / "agent_bundle_hash.txt"
+
+    etag = hash_file.read_text().strip() if hash_file.exists() else None
+    if etag:
+        headers["If-None-Match"] = etag
+
+    try:
+        resp = _hub_request(cfg, session, "GET", "/api/site/agent-bundle", headers=headers, timeout=cfg.request_timeout)
+    except requests.RequestException:
+        logger.exception("agent bundle pull request failed")
+        return False
+
+    if resp is None:
+        return True
+    if resp.status_code == 304:
+        logger.info("agent bundle unchanged (304)")
+        return True
+    if resp.status_code != 200:
+        logger.error("agent bundle pull failed: %s %s", resp.status_code, resp.text[:500])
+        return False
+
+    try:
+        envelope = resp.json()
+    except Exception:
+        logger.exception("agent bundle payload was not valid JSON")
+        return False
+
+    try:
+        from app import site_policy
+        pub_key = site_policy.load_public_key_pem(Path(cfg.policy_public_key_file).read_bytes())
+        payload = site_policy.verify_code_bundle_envelope(envelope, pub_key, bundle_type="agent_bundle")
+    except Exception as e:
+        logger.error("agent bundle signature verification failed: %s", e)
+        return False
+
+    content = payload["content_bytes"]
+    new_hash = payload["sha256"]
+    new_version = payload.get("version", new_hash[:12])
+
+    if new_hash == etag:
+        hash_file.write_text(new_hash)
+        return True
+
+    staging_dir = cfg.state_dir / "agent-staging"
+    if staging_dir.exists():
+        shutil.rmtree(staging_dir)
+    staging_dir.mkdir(parents=True)
+
+    try:
+        with tarfile.open(fileobj=io.BytesIO(content), mode="r:gz") as tar:
+            # Extract only the exact members expected, by name, rather than
+            # tar.extractall -- sidesteps path-traversal/symlink tar members
+            # entirely instead of depending on extractall's filter= kwarg
+            # (Python 3.12+ only; this script's venv version isn't pinned).
+            for member in AGENT_BUNDLE_MEMBERS:
+                try:
+                    info = tar.getmember(member)
+                except KeyError:
+                    logger.error("agent bundle missing expected member: %s", member)
+                    return False
+                if not info.isfile():
+                    logger.error("agent bundle member %s is not a regular file", member)
+                    return False
+                extracted = tar.extractfile(info)
+                if extracted is None:
+                    logger.error("agent bundle member %s could not be read", member)
+                    return False
+                dest = staging_dir / member
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(extracted.read())
+    except Exception:
+        logger.exception("agent bundle tarball extraction failed")
+        return False
+
+    # The tarball carries only the files that actually change; app/ needs
+    # __init__.py to import as a package at all, same as the one-time
+    # `touch` in deploy/agent/README.md's install steps.
+    (staging_dir / "app" / "__init__.py").touch()
+
+    for member in AGENT_BUNDLE_MEMBERS:
+        result = subprocess.run([sys.executable, "-m", "py_compile", str(staging_dir / member)], capture_output=True, text=True)
+        if result.returncode != 0:
+            logger.error("agent bundle: %s failed to compile: %s", member, result.stderr[-1000:])
+            return False
+
+    ok, detail = _selfcheck_staged_agent(staging_dir)
+    if not ok:
+        logger.error("agent bundle failed self-check, not installing: %s", detail)
+        return False
+
+    # Verified. Swap the live files -- previous copies kept one level
+    # back for a human to compare/restore from if something still goes
+    # wrong at runtime despite passing the checks above (a logic bug, not
+    # an import/syntax one, is exactly what those checks can't catch).
+    previous_dir = cfg.state_dir / "agent-previous"
+    if previous_dir.exists():
+        shutil.rmtree(previous_dir)
+    previous_dir.mkdir(parents=True)
+    for member in AGENT_BUNDLE_MEMBERS:
+        live_path = cfg.agent_install_dir / member
+        if live_path.exists():
+            backup_path = previous_dir / member
+            backup_path.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(live_path, backup_path)
+
+    for member in AGENT_BUNDLE_MEMBERS:
+        live_path = cfg.agent_install_dir / member
+        live_path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(staging_dir / member, live_path)
+
+    hash_file.write_text(new_hash)
+    (cfg.state_dir / "agent_version.txt").write_text(new_version)
+    logger.info("agent bundle installed: sha256=%s version=%s", new_hash[:16], new_version)
+    return True
+
+
 def _server_cert_serial(cert_path: Path) -> str | None:
     result = _run(["openssl", "x509", "-in", str(cert_path), "-noout", "-serial"])
     if result.returncode != 0:
@@ -771,7 +946,25 @@ def _server_cert_serial(cert_path: Path) -> str | None:
         return None
 
 
+def _selfcheck() -> int:
+    """Invoked as `site_agent.py --selfcheck` against a staged, not-yet-live
+    copy (see _selfcheck_staged_agent) -- proves this exact file plus
+    app/db.py and app/site_policy.py import cleanly from here, with no
+    Config() (and so no HUB_URL/SITE_TOKEN/etc.) required at all, since a
+    staged bundle being checked has none of that configured yet."""
+    try:
+        from app import db  # noqa: F401
+        from app import site_policy  # noqa: F401
+    except Exception as exc:
+        print(f"selfcheck failed: {exc}", file=sys.stderr)
+        return 1
+    print("selfcheck ok")
+    return 0
+
+
 def main() -> int:
+    if "--selfcheck" in sys.argv[1:]:
+        return _selfcheck()
     cfg = Config()
     return run_once(cfg)
 
