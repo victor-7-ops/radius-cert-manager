@@ -6,6 +6,7 @@ Depends(deps.require_admin) anywhere in it."""
 from __future__ import annotations
 
 import datetime
+import gzip
 import hashlib
 import io
 import json
@@ -26,11 +27,31 @@ AGENT_BUNDLE_FILES = [
 ]
 
 
+def _deterministic_tarinfo(info: tarfile.TarInfo) -> tarfile.TarInfo:
+    # Zero out everything that varies between identical requests but
+    # isn't actual content -- mtime especially, since a source file's
+    # on-disk mtime can shift across container rebuilds/checkouts even
+    # when its bytes don't. Without this, the tarball's sha256 (and so
+    # the agent's "unchanged, do nothing" check) never actually settles,
+    # which makes every single pass reinstall forever (confirmed live,
+    # 1 Dec 2026 -- two runs, zero source changes, two different hashes).
+    info.mtime = 0
+    info.uid = info.gid = 0
+    info.uname = info.gname = ""
+    return info
+
+
 def _build_agent_bundle_tarball(source_dir) -> bytes:
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
-        for src_rel, arcname in AGENT_BUNDLE_FILES:
-            tar.add(str(source_dir / src_rel), arcname=arcname)
+    # gzip's own header embeds a wall-clock timestamp by default (same
+    # entropy source as the TarInfo mtime above, one level further
+    # down) -- mtime=0 here is what actually makes two builds of
+    # identical content byte-for-byte identical, not just the tar
+    # metadata around them.
+    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz:
+        with tarfile.open(fileobj=gz, mode="w|") as tar:
+            for src_rel, arcname in AGENT_BUNDLE_FILES:
+                tar.add(str(source_dir / src_rel), arcname=arcname, filter=_deterministic_tarinfo)
     return buf.getvalue()
 
 
