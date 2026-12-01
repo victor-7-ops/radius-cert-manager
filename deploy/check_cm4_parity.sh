@@ -1,19 +1,36 @@
 #!/usr/bin/env bash
-# CM4 parity check (V2, PRODUCTION-READINESS.md §5 part A).
+# CM4 parity check (V2, PRODUCTION-READINESS.md §5 part A; W1 follow-up).
 #
 # freeradius1 and freeradius2 are a failover pair that keeps drifting:
-# check_crl was enabled on one box only for weeks, the backup account name
-# differs between them, a polkit rule and the deployed site-agent code have
-# both been found out of sync. A fix verified on one box is not verified on
-# the other. This runs the same read-only commands on both and diffs the
-# output -- it changes nothing.
+# check_crl, the backup account name, a polkit rule, and the deployed
+# site-agent code have each been found out of sync. A fix verified on one
+# box is not verified on the other. This runs the same read-only commands
+# on both and diffs the output -- it changes nothing.
 #
-# Run from a machine with SSH key access to both boxes' admin accounts
+# W1 (27 Nov 2026): the first version of this script compared the certs
+# directory's files, but not the agent config that decides WHICH files
+# matter. site_agent.py reads its cert/CA filenames from
+# /opt/certmanager-agent/.env (SERVER_CERT_FILENAME, CA_CHAIN_FILENAME,
+# etc, each defaulting if unset) -- the structural divergence that caused
+# the 27 Nov outage lived there, not in the certs directory, and was
+# invisible to this check. Added below: a diff of which .env keys are set
+# (names only, never values -- SITE_TOKEN is the credential and is never
+# printed even as "set"), and a diff of the ca_file/certificate_file/
+# private_key_file lines from each box's live mods-enabled/eap (not
+# mods-available -- that's the template, mods-enabled is what's active).
+#
+# Run from a machine with SSH access to both boxes' admin accounts
 # (never run by the AI assistant itself -- hand the output back for review).
+#
+# Requires a one-time NOPASSWD sudoers rule on each box for the exact
+# read-only commands below -- see deploy/parity-check-sudoers.example.
+# Without it, sudo's password prompt and this script's own output share
+# one channel and the prompt silently swallows into the captured text
+# instead of reaching your screen (confirmed live, 27 Nov 2026).
 #
 # Usage: ./check_cm4_parity.sh <host1-ssh-target> <host2-ssh-target>
 # Example:
-#   ./check_cm4_parity.sh topline-freeradius1@topline-freeradius1 topline-freeradius2@topline-freeradius2
+#   ./check_cm4_parity.sh topline-freeradius1@192.168.13.54 topline-freeradius2@192.168.13.102
 set -euo pipefail
 
 if [ $# -ne 2 ]; then
@@ -24,6 +41,13 @@ fi
 HOST1=$1
 HOST2=$2
 
+# ponytail: Git-Bash-on-Windows (MSYS) rewrites bare /etc/... style
+# arguments into Windows paths before handing them to ssh, which silently
+# mangles every absolute path embedded in the remote command below. This
+# is a no-op on real Linux/macOS, where the variable is simply unused.
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL="*"
+
 # ponytail: one remote command block run twice beats two hand-maintained
 # lists that silently drift from each other -- the exact failure mode this
 # script exists to catch.
@@ -31,27 +55,40 @@ read -r -d '' REMOTE_SCRIPT <<'EOF' || true
 set -uo pipefail
 echo "## freeradius version"
 freeradius -v 2>&1 | head -1
-echo "## check_crl / crl_file / ca_file (mods-available/eap)"
-grep -n "check_crl\|crl_file\|ca_file" /etc/freeradius/3.0/mods-available/eap 2>&1
+echo "## check_crl / crl_file / ca_file (mods-available/eap template)"
+sudo grep -nE "check_crl|crl_file|ca_file" /etc/freeradius/3.0/mods-available/eap 2>&1
+echo "## LIVE cert file references (mods-enabled/eap)"
+sudo grep -nE "ca_file|certificate_file|private_key_file" /etc/freeradius/3.0/mods-enabled/eap 2>&1
+echo "## agent .env keys set (names only -- SITE_TOKEN is never shown)"
+sudo grep -oE '^[A-Z_]+=' /opt/certmanager-agent/.env 2>&1 | sed 's/=$//' | grep -v '^SITE_TOKEN$' | sort
 echo "## relevant unit files"
 systemctl list-unit-files 'site-agent*' 'certmanager*' 'backup*' 2>&1 | sort
 echo "## certs dir ownership/modes"
-ls -la /etc/freeradius/3.0/certs 2>&1
+sudo ls -la /etc/freeradius/3.0/certs 2>&1
 echo "## deployed site-agent code hash"
-sha256sum /opt/certmanager-agent/site_agent.py 2>&1
+sudo sha256sum /opt/certmanager-agent/site_agent.py 2>&1
 echo "## polkit rules present"
-ls -la /etc/polkit-1/rules.d/ 2>&1
+sudo ls -la /etc/polkit-1/rules.d/ 2>&1
 echo "## certmgr-agent account + groups"
 id certmgr-agent 2>&1
 echo "## accounts (admin login, backup account)"
 getent passwd topline-freeradius1 topline-freeradius2 certmanager-backup 2>&1 | cut -d: -f1,3,4,6
 echo "## backup tarball count"
 ls ~/certmanager-backups/*.tar.gz 2>/dev/null | wc -l
+true
 EOF
 
-OUT1=$(ssh "$HOST1" "$REMOTE_SCRIPT")
-OUT2=$(ssh "$HOST2" "$REMOTE_SCRIPT")
+TMP1=$(mktemp)
+TMP2=$(mktemp)
+trap 'rm -f "$TMP1" "$TMP2"' EXIT
 
-if diff -u --label "$HOST1" --label "$HOST2" <(echo "$OUT1") <(echo "$OUT2"); then
+# No -t: with the NOPASSWD sudoers rule (deploy/parity-check-sudoers.example)
+# installed on both boxes, sudo never prompts, so no pty is needed. -t plus
+# stdout redirection was what swallowed the sudo password prompt earlier
+# (confirmed live, 27 Nov 2026) -- do not re-add it.
+ssh "$HOST1" "$REMOTE_SCRIPT" > "$TMP1"
+ssh "$HOST2" "$REMOTE_SCRIPT" > "$TMP2"
+
+if diff -u --label "$HOST1" --label "$HOST2" "$TMP1" "$TMP2"; then
   echo "No differences found."
 fi

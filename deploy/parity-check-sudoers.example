@@ -1,0 +1,27 @@
+# NOPASSWD sudoers rule for deploy/check_cm4_parity.sh.
+#
+# Why: ssh -t plus redirecting stdout to a file mixes sudo's password
+# prompt into the same channel as the captured output -- the prompt
+# never reaches the screen, sudo gets no input, fails silently (confirmed
+# live, 27 Nov 2026). Fix is to make these specific read-only commands
+# passwordless so no prompt is needed at all, same least-privilege
+# pattern as the existing certmgr-agent polkit rule in this repo.
+#
+# Scope: exact commands the script runs via sudo. No wildcards on the
+# command itself -- only on arguments that must vary (none do here).
+# Install on BOTH freeradius1 and freeradius2, for the admin account used
+# to SSH in (topline-freeradius1 / topline-freeradius2 respectively).
+#
+# Install:
+#   sudo visudo -cf parity-check-sudoers.example   # validate syntax first
+#   sudo install -m 0440 -o root -g root parity-check-sudoers.example /etc/sudoers.d/parity-check
+#
+# Replace ADMINUSER below with the actual SSH login account on that box.
+
+ADMINUSER ALL=(root) NOPASSWD: \
+    /usr/bin/grep -nE check_crl|crl_file|ca_file /etc/freeradius/3.0/mods-available/eap, \
+    /usr/bin/grep -nE ca_file|certificate_file|private_key_file /etc/freeradius/3.0/mods-enabled/eap, \
+    /usr/bin/grep -oE ^\\[A-Z_\\]+= /opt/certmanager-agent/.env, \
+    /bin/ls -la /etc/freeradius/3.0/certs, \
+    /usr/bin/sha256sum /opt/certmanager-agent/site_agent.py, \
+    /bin/ls -la /etc/polkit-1/rules.d/
