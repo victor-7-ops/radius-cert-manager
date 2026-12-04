@@ -40,7 +40,10 @@ def test_builds_full_chain_and_reissues_server_cert(tmp_path, monkeypatch):
     out_root = tmp_path / "removable"
     out_service = tmp_path / "service_pki"
 
-    monkeypatch.setattr("getpass.getpass", lambda prompt="": "a-sufficiently-long-passphrase-1")
+    passphrase_parts = iter(["PartA-123456", "PartA-123456", "PartB-654321", "PartB-654321"])
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": next(passphrase_parts))
+    answers = iter(["YES", "Witness A", "Witness B", str(out_root)])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
     monkeypatch.setattr(
         sys,
         "argv",
@@ -79,3 +82,39 @@ def test_builds_full_chain_and_reissues_server_cert(tmp_path, monkeypatch):
 
     intermediate_key_pem = (out_service / "private" / "intermediate.key").read_bytes()
     assert b"ENCRYPTED" not in intermediate_key_pem  # §5.1 trap — must stay unencrypted
+
+    ceremony_log = (out_root / "ceremony-log.txt").read_text()
+    assert "Witness A" in ceremony_log
+    assert "Witness B" in ceremony_log
+    assert "fingerprint" in ceremony_log.lower()
+    assert "break-glass-envelope.txt" in ceremony_log
+
+    envelope = (out_root / "break-glass-envelope.txt").read_text()
+    assert "SEALED BREAK-GLASS ENVELOPE" in envelope
+    assert "PartA-123456PartB-654321" in envelope
+    assert "Witness A" in envelope and "Witness B" in envelope
+
+
+def test_wrong_destination_confirmation_aborts(tmp_path, monkeypatch, capsys):
+    module = _load_module()
+    out_root = tmp_path / "removable"
+    out_service = tmp_path / "service_pki"
+
+    monkeypatch.setattr("getpass.getpass", lambda prompt="": "A-Sufficiently-Long-Passphrase-1")
+    answers = iter(["YES", "Witness A", "Witness B", str(out_root) + "-typo"])
+    monkeypatch.setattr("builtins.input", lambda prompt="": next(answers))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "restructure_pki.py",
+            "--out-root",
+            str(out_root),
+            "--out-service",
+            str(out_service),
+        ],
+    )
+    rc = module.main()
+    assert rc == 1
+    assert "did not match" in capsys.readouterr().err
+    assert not out_root.exists()
