@@ -212,7 +212,7 @@ def _install_with_safety(cfg: Config, staged_files: dict[Path, bytes], label: st
             path.write_bytes(content)
             if "key" in path.name:
                 mode = 0o640
-            elif path.name == cfg.crl_filename:
+            elif path.name in (cfg.crl_filename, cfg.ca_chain_filename):
                 # crl.pem has two independent writers: this agent's pull
                 # path (certmgr-agent) and the hub's push path (crlpush,
                 # via crlpush_forced_command.sh's `cp`). Both are in the
@@ -223,6 +223,15 @@ def _install_with_safety(cfg: Config, staged_files: dict[Path, bytes], label: st
                 # path can never update it again (confirmed broken on
                 # topline-freeradius2, 18 Nov 2026). 0o664 keeps it
                 # writable by both regardless of creation order.
+                #
+                # ca_chain_filename (the eap_tls ca_file) has the exact
+                # same hazard: crlpush_forced_command.sh rewrites it in
+                # place (`cat base crl > ca_file`) to merge the CRL in,
+                # so whichever of this agent or crlpush creates it first
+                # must not lock the other out (confirmed broken on
+                # topline-freeradius1, 3-4 Dec 2026 -- this agent's own
+                # renewal write left it at 0o644, silently blocking every
+                # push-path CRL merge afterward).
                 mode = 0o664
             else:
                 mode = 0o644

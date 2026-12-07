@@ -134,6 +134,41 @@ def test_install_with_safety_restores_absence_when_file_did_not_exist_before(tmp
     assert not target.exists()
 
 
+def test_install_with_safety_sets_group_writable_mode_on_dual_writer_files(tmp_path, monkeypatch):
+    # ca_chain_filename (the eap_tls ca_file) is rewritten in place by
+    # crlpush_forced_command.sh on the hub's push path, same as crl.pem --
+    # 0o644 locks that path out if this agent wrote the file last
+    # (confirmed broken live on topline-freeradius1, 3-4 Dec 2026).
+    cfg = _make_cfg(tmp_path)
+    monkeypatch.setattr(site_agent, "_run", lambda cmd, **k: _ok())
+    monkeypatch.setattr(site_agent, "_freeradius_is_active", lambda service: True)
+    monkeypatch.setattr(site_agent.time, "sleep", lambda s: None)
+
+    crl_target = cfg.cert_dir / cfg.crl_filename
+    chain_target = cfg.cert_dir / cfg.ca_chain_filename
+    other_target = cfg.cert_dir / "server.pem"
+
+    chmod_calls = {}
+    real_chmod = Path.chmod
+
+    def fake_chmod(self, mode):
+        chmod_calls[self.name] = mode
+        return real_chmod(self, mode)
+
+    monkeypatch.setattr(Path, "chmod", fake_chmod)
+
+    ok = site_agent._install_with_safety(
+        cfg,
+        {crl_target: b"CRL", chain_target: b"CHAIN", other_target: b"CERT"},
+        label="crl",
+    )
+
+    assert ok is True
+    assert chmod_calls[crl_target.name] == 0o664
+    assert chmod_calls[chain_target.name] == 0o664
+    assert chmod_calls[other_target.name] == 0o644
+
+
 def test_fetch_and_install_crl_refuses_expired_next_update(tmp_path, monkeypatch):
     cfg = _make_cfg(tmp_path)
     session = MagicMock()
