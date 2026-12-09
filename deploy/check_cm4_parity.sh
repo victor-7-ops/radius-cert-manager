@@ -13,11 +13,20 @@
 # /opt/certmanager-agent/.env (SERVER_CERT_FILENAME, CA_CHAIN_FILENAME,
 # etc, each defaulting if unset) -- the structural divergence that caused
 # the 27 Nov outage lived there, not in the certs directory, and was
-# invisible to this check. Added below: a diff of which .env keys are set
-# (names only, never values -- SITE_TOKEN is the credential and is never
-# printed even as "set"), and a diff of the ca_file/certificate_file/
+# invisible to this check. Added: a diff of the ca_file/certificate_file/
 # private_key_file lines from each box's live mods-enabled/eap (not
 # mods-available -- that's the template, mods-enabled is what's active).
+#
+# X6 (Round 10, 9 Dec 2026): the fr1-only CRL permission bug (02f2069)
+# was single-box because fr1's .env overrides CA_CHAIN_FILENAME to
+# real_ca_chain.pem and fr2's doesn't -- a difference the W1 version's
+# "which keys are SET" diff would have caught (CA_CHAIN_FILENAME present
+# on one box, absent on the other), but it could not have caught two
+# boxes both setting the same key to two different values. Replaced the
+# names-only listing below with "key=sha256(value)" per set key, so both
+# shapes of drift show up in the same diff. SITE_TOKEN is still excluded
+# entirely (not even its hash) -- it's the credential, never printed in
+# any form.
 #
 # Run from a machine with SSH access to both boxes' admin accounts
 # (never run by the AI assistant itself -- hand the output back for review).
@@ -59,8 +68,10 @@ echo "## check_crl / crl_file / ca_file (mods-available/eap template)"
 sudo grep -nE "check_crl|crl_file|ca_file" /etc/freeradius/3.0/mods-available/eap 2>&1
 echo "## LIVE cert file references (mods-enabled/eap)"
 sudo grep -nE "ca_file|certificate_file|private_key_file" /etc/freeradius/3.0/mods-enabled/eap 2>&1
-echo "## agent .env keys set (names only -- SITE_TOKEN is never shown)"
-sudo grep -oE '^[A-Z_]+=' /opt/certmanager-agent/.env 2>&1 | sed 's/=$//' | grep -v '^SITE_TOKEN$' | sort
+echo "## agent .env keys set, with a hash of each value (never the value itself; SITE_TOKEN excluded entirely)"
+sudo grep -E '^[A-Z_]+=' /opt/certmanager-agent/.env 2>&1 | grep -v '^SITE_TOKEN=' | while IFS='=' read -r k v; do
+  printf '%s=%s\n' "$k" "$(printf '%s' "$v" | sha256sum | cut -d' ' -f1)"
+done | sort
 echo "## relevant unit files"
 systemctl list-unit-files 'site-agent*' 'certmanager*' 'backup*' 2>&1 | sort
 echo "## certs dir ownership/modes"
