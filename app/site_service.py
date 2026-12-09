@@ -27,7 +27,12 @@ def create_site(
     actor: str,
     subsidiary: str | None = None,
     address: str | None = None,
-    crl_validity_days: int = 30,
+    # X4: every caller now passes this explicitly, derived from
+    # settings.crl_validity_days (app/config.py) -- this default is only
+    # a fallback for a caller that doesn't, and must be kept equal to
+    # Settings.crl_validity_days's own default (see app/db.py's matching
+    # Site.crl_validity_days column default, and tests/test_config_db_defaults_agree.py).
+    crl_validity_days: int = 7,
     checkin_interval_seconds: int = 3600,
     notes: str | None = None,
     crl_push_host: str | None = None,

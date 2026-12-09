@@ -27,7 +27,7 @@
   <div class="grid grid-cols-2 gap-3">
     <div>
       <label class="field-label">CRL validity (days)</label>
-      <input name="crl_validity_days" type="number" value="30" min="1" class="field-input">
+      <input name="crl_validity_days" type="number" value="{{ default_crl_validity_days }}" min="1" class="field-input">
     </div>
     <div>
       <label class="field-label">Check-in interval (seconds)</label>

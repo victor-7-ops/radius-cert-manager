@@ -51,7 +51,10 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
     @router.get("/sites/new-form")
     def site_new_form(request: Request, admin: db.Admin = Depends(deps.require_super_admin)):
         session = deps.get_db_session()
-        return templates.TemplateResponse(request, "site_new_form.html", {"subsidiaries": db.active_subsidiary_names(session)})
+        return templates.TemplateResponse(
+            request, "site_new_form.html",
+            {"subsidiaries": db.active_subsidiary_names(session), "default_crl_validity_days": deps.settings.crl_validity_days},
+        )
 
     @router.post("/sites")
     def site_create(
@@ -60,7 +63,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         radius_cn: str = Form(...),
         subsidiary: str = Form(""),
         address: str = Form(""),
-        crl_validity_days: int = Form(30),
+        crl_validity_days: int | None = Form(None),
         checkin_interval_seconds: int = Form(3600),
         notes: str = Form(""),
         admin: db.Admin = Depends(deps.require_super_admin),
@@ -72,14 +75,22 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             # issuance/renewal time otherwise.
             return templates.TemplateResponse(
                 request, "site_new_form.html",
-                {"subsidiaries": db.active_subsidiary_names(session), "error": "Invalid radius_cn format."},
+                {
+                    "subsidiaries": db.active_subsidiary_names(session),
+                    "error": "Invalid radius_cn format.",
+                    "default_crl_validity_days": crl_validity_days if crl_validity_days is not None else deps.settings.crl_validity_days,
+                },
                 status_code=400,
             )
         stripped_subsidiary = subsidiary.strip() or None
         if stripped_subsidiary is not None and stripped_subsidiary not in db.active_subsidiary_names(session):
             return templates.TemplateResponse(
                 request, "site_new_form.html",
-                {"subsidiaries": db.active_subsidiary_names(session), "error": "Invalid subsidiary."},
+                {
+                    "subsidiaries": db.active_subsidiary_names(session),
+                    "error": "Invalid subsidiary.",
+                    "default_crl_validity_days": crl_validity_days if crl_validity_days is not None else deps.settings.crl_validity_days,
+                },
                 status_code=400,
             )
 
@@ -87,14 +98,21 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             result = site_service.create_site(
                 session, name=name, radius_cn=radius_cn, actor=admin.username,
                 subsidiary=stripped_subsidiary, address=address.strip() or None,
-                crl_validity_days=crl_validity_days,
+                # X4: a site born without an explicit value must warn at
+                # the same threshold its own CRL actually expires at, not
+                # at a stale literal that drifted from settings.
+                crl_validity_days=crl_validity_days if crl_validity_days is not None else deps.settings.crl_validity_days,
                 checkin_interval_seconds=checkin_interval_seconds,
                 notes=notes.strip() or None,
             )
         except site_service.SiteCNConflictError as e:
             return templates.TemplateResponse(
                 request, "site_new_form.html",
-                {"subsidiaries": db.active_subsidiary_names(session), "error": str(e)},
+                {
+                    "subsidiaries": db.active_subsidiary_names(session),
+                    "error": str(e),
+                    "default_crl_validity_days": crl_validity_days if crl_validity_days is not None else deps.settings.crl_validity_days,
+                },
                 status_code=409,
             )
 

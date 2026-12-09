@@ -29,7 +29,7 @@ import urllib.request
 
 from app import auth, cert_service, crl_health, crl_push, db, expiry_alerts, fleet_health, fleet_watch, pki, reconcile, site_auth, site_service
 from app.config import Settings, load_settings
-from app.db import init_db, make_engine, make_session_factory
+from app.db import backfill_stale_crl_validity_days, init_db, make_engine, make_session_factory, run_once
 from app.routes.certs import get_router as get_certs_router
 from app.routes.health import get_router as get_health_router
 from app.routes.web import get_router as get_web_router
@@ -134,6 +134,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     engine = make_engine(str(settings.db_path))
     session_factory = make_session_factory(engine)
     init_db(engine)
+    run_once(
+        engine,
+        "crl_validity_days_stale_default_backfill",
+        lambda: backfill_stale_crl_validity_days(engine, settings.crl_validity_days),
+    )
 
     # Every route just called session_factory() straight, once per
     # deps.get_db_session() call, and nothing ever closed the result —

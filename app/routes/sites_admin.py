@@ -51,7 +51,9 @@ def get_router(deps) -> APIRouter:
             result = site_service.create_site(
                 session, name=name, radius_cn=radius_cn, actor=admin.username,
                 subsidiary=subsidiary, address=payload.get("address"),
-                crl_validity_days=payload.get("crl_validity_days", 30),
+                # X4: default to the settings value that actually drives
+                # CRL generation, not a literal that can drift from it.
+                crl_validity_days=payload.get("crl_validity_days", deps.settings.crl_validity_days),
                 checkin_interval_seconds=payload.get("checkin_interval_seconds", 3600),
                 notes=payload.get("notes"),
             )

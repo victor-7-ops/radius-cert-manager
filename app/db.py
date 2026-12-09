@@ -544,7 +544,13 @@ class Site(Base):
     radius_cn: Mapped[str] = mapped_column(String, unique=True, index=True)
     address: Mapped[str | None] = mapped_column(String, nullable=True)
     auth_token_hash: Mapped[str] = mapped_column(String)
-    crl_validity_days: Mapped[int] = mapped_column(Integer, default=30)
+    # X4: every creation path now passes this explicitly (derived from
+    # settings.crl_validity_days). This default is only a fallback for an
+    # ORM-level insert that doesn't, and must stay equal to
+    # Settings.crl_validity_days's own default (app/config.py) -- see
+    # app/site_service.py's matching default and
+    # tests/test_config_db_defaults_agree.py.
+    crl_validity_days: Mapped[int] = mapped_column(Integer, default=7)
     checkin_interval_seconds: Mapped[int] = mapped_column(Integer, default=3600)
     last_seen_at: Mapped[datetime.datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
@@ -868,6 +874,23 @@ def run_once(engine, name: str, fn) -> bool:
         session.add(MigrationFlag(name=name))
         session.commit()
         return True
+
+
+def backfill_stale_crl_validity_days(engine, correct_value: int) -> int:
+    """X4: Site.crl_validity_days used to default to 30 while the CRL
+    itself is actually generated with settings.crl_validity_days (default
+    7) -- every site created without that value explicitly passed (every
+    path except the bootstrap site) was born warning at a threshold its
+    own CRL can never satisfy. One-time: resets every row still holding
+    the old stale literal 30 to the real current setting. Call via
+    run_once so a later admin who deliberately sets a site to 30 isn't
+    overwritten on the next boot."""
+    with Session(engine) as session:
+        stale = session.scalars(select(Site).where(Site.crl_validity_days == 30)).all()
+        for site in stale:
+            site.crl_validity_days = correct_value
+        session.commit()
+        return len(stale)
 
 
 def backfill_audit_log_subsidiary(engine) -> int:
