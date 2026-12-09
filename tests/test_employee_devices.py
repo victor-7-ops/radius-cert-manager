@@ -520,14 +520,27 @@ def test_revoke_device_credentials_requires_regenerate_crl_fn(
 ):
     session = test_db_session
     setup = baseline_setup
+    emp = employee_service.create_employee(
+        actor=setup["admin_sub_a"],
+        subsidiary_id=setup["sub_a"].id,
+        display_name="No Callback Employee",
+        department_id=setup["dept_a"].id,
+        employee_number="EMP-NOCB-001",
+        session=session,
+    )
+    session.commit()
     dev = device_service.register_device(
         actor=setup["admin_sub_a"],
+        employee_id=emp.id,
         display_name="No Callback Device",
         department_id=setup["dept_a"].id,
         network_role_id=setup["role_a1"].id,
         session=session,
     )
     session.commit()
+    # regenerate_crl_fn is a required positional arg -- omitting it must
+    # raise before anything else happens (no cert touched, no CRL
+    # written), not silently skip the CRL step.
     with pytest.raises(TypeError):
         device_service.revoke_device_credentials(
             actor=setup["admin_sub_a"],
@@ -536,13 +549,6 @@ def test_revoke_device_credentials_requires_regenerate_crl_fn(
             session=session,
             pki_path=throwaway_pki["tmp_path"],
         )
-
-    # CRL file exists and can be parsed
-    crl_path = throwaway_pki["tmp_path"] / "crl.pem"
-    assert crl_path.exists()
-    crl_obj = x509.load_pem_x509_crl(crl_path.read_bytes())
-    revoked_crl_serials = {str(r.serial_number) for r in crl_obj}
-    assert {"3001", "3002", "3003"}.issubset(revoked_crl_serials)
 
 
 def test_same_name_employees_across_subsidiaries_remain_separate(test_db_session: Session, baseline_setup: dict):
