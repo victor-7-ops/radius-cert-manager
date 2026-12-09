@@ -10,3 +10,9 @@ __pycache__/
 /c/cmdemo/
 docs/
 HANDOFF-SUBSIDIARY-NETWORK-ROLES.md
+
+# Rule 1: every .md is local-only. CLAUDE.md and README.md are the
+# only exceptions.
+*.md
+!CLAUDE.md
+!README.md
