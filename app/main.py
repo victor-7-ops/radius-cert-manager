@@ -177,15 +177,39 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     else:
         root_cert = None
 
-    # First-run import, then reconciliation (handoff §5.8) — import runs
-    # first so pre-existing certs are recorded rather than flagged.
+    # X3 (Round 10): the delta must be computed and reported BEFORE
+    # import, not after -- import creates a DB row for every orphaned
+    # file it finds, so a post-import scan always finds zero orphans by
+    # construction, no matter how much real drift exists. The 26->30
+    # cert-count drift found 2026-12-08 was absorbed silently by import
+    # instead of being flagged, which is exactly this bug.
     bootstrap_session = session_factory()
     issued_dir = settings.pki_path / "issued"
     issued_dir.mkdir(parents=True, exist_ok=True)
-    reconcile.import_existing_certs(bootstrap_session, issued_dir)
-    orphans = reconcile.reconcile_issued_dir(bootstrap_session, issued_dir)
-    if orphans:
-        logger.warning("startup reconciliation found orphaned certs: %s", orphans)
+    reconciliation_drift = reconcile.reconcile_issued_dir(bootstrap_session, issued_dir)
+    if reconciliation_drift:
+        logger.warning(
+            "startup reconciliation: %d cert file(s) in issued/ have no matching "
+            "DB row: %s", len(reconciliation_drift), reconciliation_drift,
+        )
+
+    # X2 (Round 10): import is for genuine first-run bootstrap only, now
+    # gated via run_once so a file appearing in issued/ on a LATER boot
+    # (DB restore from an older backup, a cert placed on disk by hand)
+    # shows up as reconciliation_drift above instead of being silently
+    # absorbed as a fresh active row forever. When it does import, cross
+    # -checks the current CRL so a revoked cert's file surviving a hard
+    # delete comes back revoked, not active (the 2026-12-08 incident);
+    # if the CRL isn't readable yet at this point in startup, imports as
+    # suspended (certificateHold -- blocks auth once the CRL is pushed)
+    # rather than guessing active.
+    run_once(
+        engine,
+        "first_run_cert_import",
+        lambda: reconcile.import_existing_certs(
+            bootstrap_session, issued_dir, crl_path=settings.pki_path / "crl.pem"
+        ),
+    )
 
     # Seed one site row from the existing RADIUS_HOST env value so the
     # working push-based test rig keeps functioning while pull is proven
@@ -552,6 +576,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(get_web_account_router(deps, templates))
     app.include_router(get_web_admins_router(deps, templates))
     app.include_router(get_web_router(deps, templates))
+    app.state.reconciliation_drift = reconciliation_drift
     app.state.regenerate_and_push_crl = regenerate_and_push_crl
     app.state.run_fleet_watch = run_fleet_watch
     app.state.check_expiry_alerts = check_expiry_alerts
