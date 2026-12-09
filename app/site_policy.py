@@ -175,6 +175,38 @@ def parse_canonical_json(raw_bytes: bytes) -> dict:
         raise PolicySchemaError(f"JSON must be UTF-8 encoded: {e}") from e
 
 
+def _binding_role_issue(b: db.SiteRoleBinding, role: db.NetworkRole | None) -> str | None:
+    """Classifies the data-corruption drop cases (3 and 4) for a binding
+    given its resolved role (or None). Shared by compile_site_policy's
+    per-binding log and count_orphaned_bindings's health-page count, so
+    the two can never drift apart on what counts as corruption."""
+    if not role:
+        return "orphaned_role"
+    if role.subsidiary_id != b.subsidiary_id:
+        return "cross_tenant_mismatch"
+    return None
+
+
+def count_orphaned_bindings(session: Session, site_id: str | None = None) -> dict:
+    """Counts SiteRoleBinding rows that fall into case 3 (orphaned_role) or
+    case 4 (cross_tenant_mismatch) -- the two data-corruption drop paths in
+    compile_site_policy, as opposed to the two routine ones. Used by the
+    Health page so an orphaned binding is visible without grepping a
+    journal."""
+    query = select(db.SiteRoleBinding)
+    if site_id is not None:
+        query = query.where(db.SiteRoleBinding.site_id == site_id)
+    bindings = session.scalars(query).all()
+
+    counts = {"orphaned_role": 0, "cross_tenant_mismatch": 0}
+    for b in bindings:
+        role = session.get(db.NetworkRole, b.network_role_id)
+        issue = _binding_role_issue(b, role)
+        if issue:
+            counts[issue] += 1
+    return counts
+
+
 def compile_site_policy(
     site: db.Site,
     session: Session,
@@ -209,14 +241,46 @@ def compile_site_policy(
         # Site membership is an explicit allowlist.  An empty list withdraws
         # all bindings; it must never broaden access to every subsidiary.
         if b.subsidiary_id not in allowed_sub_ids:
+            # Routine: the site simply isn't offered this subsidiary.
+            logger.debug(
+                "policy compile: dropping binding site=%s subsidiary=%s role=%s "
+                "(subsidiary not in site's allowlist)",
+                site.id, b.subsidiary_id, b.network_role_id,
+            )
             continue
 
         sub = session.get(db.Subsidiary, b.subsidiary_id)
         if not sub or not sub.is_active:
+            # Expected during tenant offboarding.
+            logger.info(
+                "policy compile: dropping binding site=%s subsidiary=%s role=%s "
+                "(subsidiary missing or inactive)",
+                site.id, b.subsidiary_id, b.network_role_id,
+            )
             continue
 
         role = session.get(db.NetworkRole, b.network_role_id)
-        if not role or role.subsidiary_id != b.subsidiary_id:
+        issue = _binding_role_issue(b, role)
+        if issue == "orphaned_role":
+            # Data corruption, not routine policy. This is the canary bug
+            # (2026-12 CRITICAL fleet status root cause) -- a binding
+            # pointing at a network_role_id with no matching row.
+            logger.warning(
+                "policy compile: ORPHANED BINDING site=%s subsidiary=%s "
+                "network_role_id=%s has no matching NetworkRole row",
+                site.id, b.subsidiary_id, b.network_role_id,
+            )
+            continue
+        if issue == "cross_tenant_mismatch":
+            # Either isolation working as designed (the role was
+            # reassigned to a different subsidiary) or corruption. Log
+            # both subsidiary ids so the two are distinguishable from an
+            # orphaned-role drop.
+            logger.warning(
+                "policy compile: CROSS-TENANT MISMATCH site=%s binding_subsidiary=%s "
+                "role=%s role_subsidiary=%s",
+                site.id, b.subsidiary_id, b.network_role_id, role.subsidiary_id,
+            )
             continue
 
         compiled_bindings.append({

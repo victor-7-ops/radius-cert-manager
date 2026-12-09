@@ -15,7 +15,7 @@ import json
 import pytest
 from cryptography.hazmat.primitives.asymmetric import ed25519
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app import auth, db, pki, site_policy
 from app.main import create_app
@@ -382,3 +382,134 @@ def test_site_agent_bundle_pull_api(site_test_setup):
 
     resp_304 = client.get("/api/site/agent-bundle", headers={**headers, "If-None-Match": etag})
     assert resp_304.status_code == 304
+
+
+def test_compile_drops_binding_outside_site_allowlist(site_test_setup, caplog):
+    s = site_test_setup
+    other_sub = db.Subsidiary(code="other_sub", display_name="Other", is_active=True)
+    s["session"].add(other_sub)
+    s["session"].flush()
+    other_role = db.NetworkRole(
+        subsidiary_id=other_sub.id, code="staff", display_name="Staff", is_active=True
+    )
+    s["session"].add(other_role)
+    s["session"].flush()
+    binding = db.SiteRoleBinding(
+        site_id=s["site"].id,
+        subsidiary_id=other_sub.id,
+        network_role_id=other_role.id,
+        vlan_id=300,
+        platform_enabled=True,
+        tenant_enabled=True,
+        config_revision=1,
+    )
+    s["session"].add(binding)
+    s["session"].commit()
+
+    with caplog.at_level("DEBUG", logger="app.site_policy"):
+        payload = site_policy.compile_site_policy(s["site"], s["session"], revision=1)
+
+    assert all(b["subsidiary_id"] != other_sub.id for b in payload["bindings"])
+    assert any(
+        r.levelname == "DEBUG" and "allowlist" in r.message for r in caplog.records
+    )
+
+
+def test_compile_drops_binding_for_inactive_subsidiary(site_test_setup, caplog):
+    s = site_test_setup
+    s["sub"].is_active = False
+    s["session"].flush()
+
+    with caplog.at_level("INFO", logger="app.site_policy"):
+        payload = site_policy.compile_site_policy(s["site"], s["session"], revision=1)
+
+    assert payload["bindings"] == []
+    assert any(
+        r.levelname == "INFO" and "inactive" in r.message for r in caplog.records
+    )
+
+
+def test_compile_drops_orphaned_role_binding(site_test_setup, caplog):
+    s = site_test_setup
+    # The real incident is a role row deleted out from under a binding that
+    # still references it -- not a binding inserted against a nonexistent
+    # role. Reproduce that by dropping the role after the binding exists,
+    # with FK enforcement off for the delete, matching how the orphan
+    # actually got created in production.
+    orphan_role_id = s["role_guest"].id
+    s["session"].execute(text("PRAGMA foreign_keys=OFF"))
+    s["session"].execute(
+        text("DELETE FROM network_roles WHERE id = :rid"),
+        {"rid": orphan_role_id},
+    )
+    s["session"].commit()
+    s["session"].expire_all()
+    # binding_guest (added by the fixture) still points at role_guest's id,
+    # which is now gone -- that's the orphaned binding. expire_all() drops
+    # the stale identity-map copy of role_guest so session.get() actually
+    # hits the DB and sees it gone, matching a fresh request.
+
+    with caplog.at_level("WARNING", logger="app.site_policy"):
+        payload = site_policy.compile_site_policy(s["site"], s["session"], revision=1)
+
+    assert all(b["network_role_id"] != orphan_role_id for b in payload["bindings"])
+    assert any(
+        r.levelname == "WARNING" and "ORPHANED BINDING" in r.message
+        for r in caplog.records
+    )
+
+    counts = site_policy.count_orphaned_bindings(s["session"], site_id=s["site"].id)
+    assert counts["orphaned_role"] == 1
+    assert counts["cross_tenant_mismatch"] == 0
+
+
+def test_compile_drops_cross_tenant_mismatch_binding(site_test_setup, caplog):
+    s = site_test_setup
+    other_sub = db.Subsidiary(code="other_sub2", display_name="Other2", is_active=True)
+    s["session"].add(other_sub)
+    s["session"].flush()
+    s["session"].add(db.SiteSubsidiary(site_id=s["site"].id, subsidiary_id=other_sub.id, is_active=True))
+    s["session"].flush()
+
+    mismatch_role = db.NetworkRole(
+        subsidiary_id=s["sub"].id, code="mismatch", display_name="Mismatch", is_active=True
+    )
+    s["session"].add(mismatch_role)
+    s["session"].flush()
+
+    # binding claims s["sub"], but the role is then reassigned to
+    # other_sub -- a cross-tenant mismatch, not an orphan.
+    mismatch_binding = db.SiteRoleBinding(
+        site_id=s["site"].id,
+        subsidiary_id=s["sub"].id,
+        network_role_id=mismatch_role.id,
+        vlan_id=500,
+        platform_enabled=True,
+        tenant_enabled=True,
+        config_revision=1,
+    )
+    s["session"].add(mismatch_binding)
+    s["session"].flush()
+    mismatch_role.subsidiary_id = other_sub.id
+    s["session"].commit()
+
+    with caplog.at_level("WARNING", logger="app.site_policy"):
+        payload = site_policy.compile_site_policy(s["site"], s["session"], revision=1)
+
+    assert all(
+        not (b["subsidiary_id"] == s["sub"].id and b["network_role_id"] == mismatch_role.id)
+        for b in payload["bindings"]
+    )
+    assert any(
+        r.levelname == "WARNING" and "CROSS-TENANT MISMATCH" in r.message
+        for r in caplog.records
+    )
+
+    counts = site_policy.count_orphaned_bindings(s["session"], site_id=s["site"].id)
+    assert counts["cross_tenant_mismatch"] == 1
+
+
+def test_count_orphaned_bindings_zero_when_clean(site_test_setup):
+    s = site_test_setup
+    counts = site_policy.count_orphaned_bindings(s["session"], site_id=s["site"].id)
+    assert counts == {"orphaned_role": 0, "cross_tenant_mismatch": 0}

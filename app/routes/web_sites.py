@@ -37,7 +37,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         for site in sites:
             if site.is_active:
                 cert = session.get(db.Certificate, site.server_cert_id) if site.server_cert_id else None
-                health = fleet_health.evaluate_site(site, cert, freshness_by_site.get(site.id))
+                health = fleet_health.evaluate_site(site, cert, freshness_by_site.get(site.id), session=session)
                 rows.append({"site": site, "status": health.status.value, "minutes_since_checkin": health.minutes_since_checkin})
             else:
                 rows.append({"site": site, "status": "INACTIVE", "minutes_since_checkin": None})

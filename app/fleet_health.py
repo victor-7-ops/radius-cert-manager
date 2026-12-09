@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import cert_service, crl_health, db
+from app import cert_service, crl_health, db, site_policy
 
 CRITICAL_CERT_DAYS_REMAINING = 14
 SILENT_MISSED_INTERVALS = 3
@@ -56,6 +56,8 @@ class SiteHealth:
     revoked_canary_ok: bool | None
     agent_version: str | None
     agent_behind: bool | None
+    orphaned_role_bindings: int
+    cross_tenant_mismatch_bindings: int
 
 
 def _aware(dt: datetime.datetime | None) -> datetime.datetime | None:
@@ -69,6 +71,7 @@ def evaluate_site(
     server_cert: db.Certificate | None,
     crl_freshness: "crl_health.HostCrlFreshness | None",
     now: datetime.datetime | None = None,
+    session: Session | None = None,
 ) -> SiteHealth:
     """Derives one status for a site from what the hub actually knows —
     absence of a recent check-in is itself a signal, not just missing
@@ -119,6 +122,15 @@ def evaluate_site(
         site.agent_version is not None and site.agent_version != CURRENT_AGENT_VERSION
     )
 
+    orphan_counts = (
+        site_policy.count_orphaned_bindings(session, site_id=site.id)
+        if session is not None
+        else {"orphaned_role": 0, "cross_tenant_mismatch": 0}
+    )
+    has_orphaned_bindings = (
+        orphan_counts["orphaned_role"] > 0 or orphan_counts["cross_tenant_mismatch"] > 0
+    )
+
     if missed_intervals is None or missed_intervals > SILENT_MISSED_INTERVALS:
         status = SiteStatus.silent
     elif (
@@ -130,6 +142,7 @@ def evaluate_site(
         or freeradius_ok is False
         or canary_ok is False
         or revoked_canary_ok is False
+        or has_orphaned_bindings
     ):
         status = SiteStatus.critical
     elif (
@@ -158,6 +171,8 @@ def evaluate_site(
         revoked_canary_ok=revoked_canary_ok,
         agent_version=site.agent_version,
         agent_behind=agent_behind,
+        orphaned_role_bindings=orphan_counts["orphaned_role"],
+        cross_tenant_mismatch_bindings=orphan_counts["cross_tenant_mismatch"],
     )
 
 
@@ -175,5 +190,5 @@ def evaluate_fleet(session: Session, now: datetime.datetime | None = None) -> li
             if site.server_cert_id
             else None
         )
-        results.append(evaluate_site(site, cert, freshness_by_site.get(site.id), now))
+        results.append(evaluate_site(site, cert, freshness_by_site.get(site.id), now, session=session))
     return results

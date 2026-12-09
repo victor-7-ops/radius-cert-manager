@@ -5,6 +5,8 @@ transition, not one per scheduler run)."""
 import datetime
 import uuid
 
+import sqlalchemy
+
 from app import crl_health, db, fleet_health, fleet_watch
 
 
@@ -211,3 +213,66 @@ def test_fleet_watch_alerts_again_on_recovery(tmp_path):
     session.commit()
     fleet_watch.check_and_alert(session, alerts.append, now=now)
     assert len(alerts) == 2  # recovery to OK is its own transition
+
+
+def test_critical_when_orphaned_role_binding_exists(tmp_path):
+    engine = db.make_engine(str(tmp_path / "test.db"))
+    db.init_db(engine)
+    session = db.make_session_factory(engine)()
+
+    sub = db.Subsidiary(code="sub1", display_name="Sub 1", is_active=True)
+    session.add(sub)
+    session.flush()
+    role = db.NetworkRole(subsidiary_id=sub.id, code="r1", display_name="R1", is_active=True)
+    session.add(role)
+    session.flush()
+
+    site = _site(crl_validity_days=7)
+    session.add(site)
+    session.add(db.SiteSubsidiary(site_id=site.id, subsidiary_id=sub.id, is_active=True))
+    session.add(
+        db.SiteRoleBinding(
+            site_id=site.id,
+            subsidiary_id=sub.id,
+            network_role_id=role.id,
+            vlan_id=100,
+            platform_enabled=True,
+            tenant_enabled=True,
+            config_revision=1,
+        )
+    )
+    session.commit()
+
+    # Reproduce the real incident: the role row deleted out from under a
+    # binding that still references it, not a binding inserted against a
+    # role that never existed. FK enforcement off for the delete only.
+    session.execute(sqlalchemy.text("PRAGMA foreign_keys=OFF"))
+    session.execute(sqlalchemy.text("DELETE FROM network_roles WHERE id = :rid"), {"rid": role.id})
+    session.commit()
+    session.expire_all()
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    site.last_seen_at = now
+
+    health = fleet_health.evaluate_site(site, None, _fresh(), now=now, session=session)
+
+    assert health.orphaned_role_bindings == 1
+    assert health.status == fleet_health.SiteStatus.critical
+
+
+def test_ok_when_no_orphaned_bindings_and_otherwise_healthy(tmp_path):
+    engine = db.make_engine(str(tmp_path / "test2.db"))
+    db.init_db(engine)
+    session = db.make_session_factory(engine)()
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    site = _site(crl_validity_days=7)
+    site.last_seen_at = now
+    session.add(site)
+    session.commit()
+
+    health = fleet_health.evaluate_site(site, None, _fresh(), now=now, session=session)
+
+    assert health.orphaned_role_bindings == 0
+    assert health.cross_tenant_mismatch_bindings == 0
+    assert health.status == fleet_health.SiteStatus.ok
