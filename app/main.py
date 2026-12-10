@@ -322,8 +322,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         entry = pending_batches.pop(batch_id, None)
         return entry[1] if entry is not None else None
 
-    def _alert(message: str) -> None:
-        logger.error("ALERT: %s", message)
+    def _alert(message: str, level: int = logging.ERROR) -> None:
+        logger.log(level, "ALERT: %s", message)
         if not settings.alert_webhook_url:
             return
         try:
@@ -366,7 +366,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         for h in not_ok:
             suffix = f" [agent {h.agent_version} behind]" if h.agent_behind else ""
             lines.append(f"  {h.name} ({h.radius_cn}): {h.status.value}{suffix}")
-        _alert("\n".join(lines))
+        # Unlike fleet_watch/expiry_alerts, this always fires by design
+        # (handoff O2 above) -- an all-OK day isn't an error, so don't log
+        # it as one. Still sent to Slack either way; only the log level
+        # changes.
+        digest_level = logging.ERROR if not_ok else logging.INFO
+        _alert("\n".join(lines), level=digest_level)
 
     def send_heartbeat() -> None:
         # Deliberately independent of _alert's webhook (handoff §8.2): if
