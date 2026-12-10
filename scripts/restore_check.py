@@ -24,6 +24,24 @@ today's backup's exact filename.
 
 Passphrase (only needed for the legacy .cmbk format) comes from
 $BACKUP_PASSPHRASE if set, otherwise prompted.
+
+Round 12 Z1: records its own run via scripts.record_job_run, same as
+backup_push.sh. KNOWN GAP, flagged rather than silently worked around:
+deploy/backup-restore-check.service runs this on each CM4
+(topline-freeradius1/2), a different host from the hub that owns the
+ScheduledJobRun table -- record_job_run's own db.make_engine() call
+can't reach a DB file that isn't on this host's filesystem at all. The
+call below is still made (and still safe -- record_job_run.py never
+lets a recording failure look like a check failure), but on a CM4 it
+will reliably fail to record anything, which means the Health page
+will show "restore_check: never run" even when the drill is actually
+running weekly and passing. Closing that gap for real means either
+bridging through the existing site-agent checkin channel
+(deploy/agent/site_agent.py already talks to the hub authenticated,
+per-site) or running an equivalent check against the pre-push tarball
+on the hub itself (backup_push.sh already builds one locally before
+shipping it) -- a decision deliberately left to Victor rather than
+guessed at here, since either one is bigger than this file.
 """
 
 from __future__ import annotations
@@ -46,6 +64,24 @@ from app.backup import MAGIC, InvalidPassphraseError, NotABackupArchiveError, de
 def _fail(message: str) -> int:
     print(f"RESTORE CHECK FAILED: {message}", file=sys.stderr)
     return 1
+
+
+def _record(success: bool) -> None:
+    """Best-effort telemetry, never lets a recording failure change the
+    real result -- see module docstring's Round 12 Z1 note on why this
+    reliably no-ops on a CM4 today."""
+    try:
+        from app import config, db
+
+        settings = config.load_settings()
+        engine = db.make_engine(str(settings.db_path))
+        session = db.make_session_factory(engine)()
+        try:
+            db.record_job_run(session, "restore_check", success=success)
+        finally:
+            session.close()
+    except Exception as exc:
+        print(f"restore_check: FAILED to record telemetry (success={success}): {exc!r}", file=sys.stderr)
 
 
 def check_restore(archive_path: Path, passphrase: str, scratch_dir: Path) -> int:
@@ -174,7 +210,9 @@ def main() -> int:
         )
 
     with tempfile.TemporaryDirectory(prefix="cm-restore-check-") as scratch:
-        return check_restore(archive_path, passphrase, Path(scratch))
+        result = check_restore(archive_path, passphrase, Path(scratch))
+    _record(success=(result == 0))
+    return result
 
 
 if __name__ == "__main__":

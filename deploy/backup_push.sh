@@ -46,4 +46,17 @@ for entry in "${BACKUP_HOSTS[@]}"; do
     fi
 done
 
+# Round 12 Z1: this is the job that failed silently for 5 days
+# (2026-12-06 to 2026-12-10) because nothing recorded whether it ran at
+# all -- app/job_health.py's "backup" entry now reads this. Success
+# requires EVERY host to have succeeded above, matching this script's
+# own exit code. Runs inside the container so it shares the live DB
+# (docker-exec, not a host venv -- same pattern as every other cron
+# entry point).
+if [ "$fail" -eq 0 ]; then
+    docker exec certmanager python -m scripts.record_job_run backup --success || true
+else
+    docker exec certmanager python -m scripts.record_job_run backup --failure || true
+fi
+
 exit "$fail"

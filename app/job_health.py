@@ -13,13 +13,17 @@ one changes and this doesn't.
 A job with no ScheduledJobRun row is "never run" (db.ScheduledJobRun.name
 not in the table), which must report exactly like a job whose last run
 is older than its interval -- both say the timer isn't doing its job.
-backup_push.sh (plain shell, no DB access) and scripts/restore_check.py
-(opens the backup's DB, not the live one) can't self-stamp this way;
-they're deliberately left out of this registry -- see Y3's hub commands
-for how those two get checked instead. Also out: deploy/backup.timer and
-deploy/crl-refresh.timer, which have no matching .service file in
-deploy/ at all -- found while building this, flagged for Y3 rather than
-guessed at here.
+Round 12 Z1 (2026-12-10): backup and restore_check are now in the
+registry too. This is the actual cause of certmanager-backup failing
+silently from 2026-12-06 to 2026-12-10 -- those two jobs were excluded
+on the (correct, at the time) grounds that backup_push.sh is plain
+shell with no DB access and restore_check.py opens the backup's DB, not
+the live one, so neither could self-stamp a ScheduledJobRun row.
+scripts/record_job_run.py closes that gap with a small CLI both can
+shell out to. Also still out: deploy/backup.timer and
+deploy/crl-refresh.timer, which turned out to have no matching .service
+file in deploy/ at all and were deleted in Round 11 Y3 -- nothing left
+to register for either.
 """
 
 from __future__ import annotations
@@ -40,6 +44,8 @@ JOB_INTERVALS: dict[str, datetime.timedelta] = {
     "daily_digest": datetime.timedelta(days=1),
     "policy_refresh": datetime.timedelta(hours=4),
     "retention": datetime.timedelta(days=1),
+    "backup": datetime.timedelta(days=1),
+    "restore_check": datetime.timedelta(days=1),
 }
 
 
