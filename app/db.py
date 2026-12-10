@@ -12,6 +12,7 @@ import enum
 import uuid
 
 from sqlalchemy import (
+    Boolean,
     DateTime,
     Enum,
     ForeignKey,
@@ -127,8 +128,8 @@ class Certificate(Base):
         DateTime(timezone=True), nullable=True
     )
     # Set once expiry_alerts has notified about this cert nearing
-    # expiry, so re-checking (there's no scheduler — see
-    # app/expiry_alerts.py) doesn't re-alert on it every time.
+    # expiry, so re-checking it on every timer run or health-page load
+    # (see app/expiry_alerts.py) doesn't re-alert on it every time.
 
     cert_type: Mapped[str] = mapped_column(String, default="client", index=True)
     # "client" (device cert, the whole app until now) or "server" (a
@@ -675,6 +676,38 @@ class AuditLog(Base):
     # longer matches any certificate (e.g. it was later overwritten by a
     # same-CN reissue chain with a different subsidiary — ambiguous,
     # left alone rather than guessed).
+
+
+class ScheduledJobRun(Base):
+    """Round 11 Y1 (2026-12-10): last-run telemetry for the systemd timer
+    jobs in deploy/. One row per job, upserted -- this answers "when did
+    this last run and did it succeed", not a history log. A job with NO
+    row here is the failure this exists to catch: a timer that was never
+    enabled looks identical to one that's never been checked, so the
+    Health page must treat a missing row as "never run", not as blank.
+    See record_job_run() and app/job_health.py's interval registry."""
+
+    __tablename__ = "scheduled_job_runs"
+
+    name: Mapped[str] = mapped_column(String, primary_key=True)
+    last_run_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
+    last_success: Mapped[bool] = mapped_column(Boolean)
+
+
+def record_job_run(session: Session, name: str, success: bool, now: datetime.datetime | None = None) -> None:
+    """Stamps a scheduled job's completion. Callable with a plain Session,
+    not app.state, because the eleven deploy/ timer scripts reach a
+    Session two different ways (app.state.get_db_session() for the
+    create_app()-based ones, a raw make_engine/make_session_factory for
+    scripts/refresh_site_policy.py) and this needs to work for both."""
+    now = now or _now()
+    row = session.get(ScheduledJobRun, name)
+    if row is None:
+        row = ScheduledJobRun(name=name)
+        session.add(row)
+    row.last_run_at = now
+    row.last_success = success
+    session.commit()
 
 
 class MigrationFlag(Base):

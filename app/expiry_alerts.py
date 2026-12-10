@@ -1,13 +1,16 @@
 """Certificate expiry alerting.
 
-There's no scheduler/cron in this app (handoff never asked for one —
-everything runs synchronously inside a request). So this isn't a
-background job: check_and_alert() runs opportunistically, called from
-the health page each time a Super Admin loads it. That's "on standby"
-until it's wired to something with a real clock (a cron hitting
-/health, or a proper scheduled task) — the alerting logic itself is
-complete and Slack-ready today; it just needs a periodic trigger and a
-Slack incoming-webhook URL in ALERT_WEBHOOK_URL to actually fire.
+Runs on a real clock: deploy/certmanager-expiry-alerts.timer fires
+scripts/expiry_alerts_cron.py daily (Round 11 Y2, 2026-12-10 — this
+docstring previously said "no scheduler in this app", which was wrong;
+the timer unit predates this correction). check_and_alert() is also
+called opportunistically from the health page each time a Super Admin
+loads it, same function, same dedup — that path exists so an admin
+looking at the page doesn't have to wait for the next timer tick to see
+a newly-crossed-threshold cert, not because it's the only path. The
+Health page's "Scheduled jobs" section (app/job_health.py) reports
+whether the timer itself is actually firing. Slack delivery needs
+ALERT_WEBHOOK_URL set — the alerting logic is complete either way.
 
 One alert per newly-crossed-threshold cert, not one per check: each
 cert's expiry_alert_sent_at is set the first time it's included in an

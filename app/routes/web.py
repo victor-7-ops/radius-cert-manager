@@ -17,7 +17,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from app import crl_health, db, fleet_health, reconcile, retention
+from app import crl_health, db, fleet_health, job_health, reconcile, retention
 from app.routes import web_helpers as h
 
 
@@ -223,6 +223,11 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
 
         retention_report = retention.build_report(session, deps.settings, now)
 
+        # Y1 (Round 11): per-timer last-run telemetry, not just the
+        # opportunistic reads above -- a job that's never fired must show
+        # here as overdue, not be absent. See app/job_health.py.
+        scheduled_jobs = job_health.evaluate_job_health(session, now)
+
         return templates.TemplateResponse(
             request,
             "health.html",
@@ -251,6 +256,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
                 "orphans": orphans,
                 "newly_alerted": [{"cn": c.cn, "expires_at": c.expires_at.date()} for c in newly_alerted],
                 "fleet": fleet,
+                "scheduled_jobs": scheduled_jobs,
                 "expiry_alert_days": deps.expiry_alert_days,
                 "slack_configured": bool(deps.alert_webhook_url),
                 **_crl_banner_context(session),

@@ -15,7 +15,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.main import create_app
-from app import retention
+from app import db, retention
 
 
 def main() -> int:
@@ -31,7 +31,16 @@ def main() -> int:
     settings = app.state.settings
     session = app.state.get_db_session()
 
-    report = retention.run_retention(session, settings, dry_run=args.dry_run)
+    try:
+        report = retention.run_retention(session, settings, dry_run=args.dry_run)
+    except Exception:
+        if not args.dry_run:
+            db.record_job_run(session, "retention", success=False)
+        raise
+    # --dry-run is for manual DPO review, not what the timer runs -- don't
+    # let an exploratory dry-run mask a timer that's never actually applied.
+    if not args.dry_run:
+        db.record_job_run(session, "retention", success=True)
 
     would = args.dry_run
     print(f"certificates {'would be minimised' if would else 'minimised'}: {report.cert_count}")

@@ -105,7 +105,27 @@
         <dd class="{{ 'text-green-700 dark:text-green-400' if slack_configured else 'text-slate-400 dark:text-slate-500' }}">{{ "Configured" if slack_configured else "On standby — no webhook URL set" }}</dd>
       </div>
     </dl>
-    <p class="text-xs text-slate-500 dark:text-slate-400 mt-2">Checked each time this page loads (no scheduler in this app yet) — not a live background job.</p>
+    <p class="text-xs text-slate-500 dark:text-slate-400 mt-2">Also checked opportunistically each time this page loads, in addition to the daily timer below.</p>
+  </div>
+
+  <div class="card p-5">
+    <h2 class="font-semibold text-slate-900 dark:text-slate-100 mb-3">Scheduled jobs</h2>
+    <dl class="text-sm space-y-2">
+      {% for job in scheduled_jobs %}
+      <div class="flex justify-between">
+        <dt class="text-slate-500 dark:text-slate-400">{{ job.name }}</dt>
+        <dd class="{{ 'text-red-700 dark:text-red-400 font-medium' if job.overdue else 'text-slate-700 dark:text-slate-300' }}">
+          {% if job.last_run_at is none %}
+            never run — overdue
+          {% elif job.overdue %}
+            overdue (last ran {{ job.last_run_at.strftime('%Y-%m-%d %H:%M UTC') }}{{ ', failed' if job.last_success is sameas false else '' }})
+          {% else %}
+            ok ({{ job.last_run_at.strftime('%Y-%m-%d %H:%M UTC') }})
+          {% endif %}
+        </dd>
+      </div>
+      {% endfor %}
+    </dl>
   </div>
 
   <div class="card p-5">

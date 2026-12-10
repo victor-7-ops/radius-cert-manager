@@ -10,12 +10,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app import db
 from app.main import create_app
 
 
 def main() -> int:
     app = create_app()
-    app.state.check_expiry_alerts()
+    session = app.state.get_db_session()
+    try:
+        app.state.check_expiry_alerts()
+    except Exception:
+        db.record_job_run(session, "expiry_alerts", success=False)
+        raise
+    db.record_job_run(session, "expiry_alerts", success=True)
     return 0
 
 

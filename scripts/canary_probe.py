@@ -21,6 +21,16 @@ def main() -> int:
     settings = app.state.settings
     session = app.state.get_db_session()
 
+    try:
+        _run(app, session, settings)
+    except Exception:
+        db.record_job_run(session, "canary", success=False)
+        raise
+    db.record_job_run(session, "canary", success=True)
+    return 0
+
+
+def _run(app, session, settings) -> None:
     sites = session.scalars(
         select(db.Site).where(db.Site.is_active.is_(True), db.Site.canary_cert_id.is_not(None))
     ).all()
@@ -84,7 +94,6 @@ def main() -> int:
     # -- a canary-caused status change alerts exactly once, same as any
     # other fleet_health signal, via the webhook already wired in O1.
     app.state.run_fleet_watch()
-    return 0
 
 
 if __name__ == "__main__":

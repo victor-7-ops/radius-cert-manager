@@ -9,12 +9,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app import db
 from app.main import create_app
 
 
 def main() -> int:
     app = create_app()
-    app.state.send_daily_digest()
+    session = app.state.get_db_session()
+    try:
+        app.state.send_daily_digest()
+    except Exception:
+        db.record_job_run(session, "daily_digest", success=False)
+        raise
+    db.record_job_run(session, "daily_digest", success=True)
     return 0
 
 

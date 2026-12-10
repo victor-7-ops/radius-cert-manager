@@ -10,12 +10,19 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from app import db
 from app.main import create_app
 
 
 def main() -> int:
     app = create_app()
-    app.state.regenerate_and_push_crl(background=False)
+    session = app.state.get_db_session()
+    try:
+        app.state.regenerate_and_push_crl(background=False)
+    except Exception:
+        db.record_job_run(session, "crl_regen", success=False)
+        raise
+    db.record_job_run(session, "crl_regen", success=True)
     return 0
 
 

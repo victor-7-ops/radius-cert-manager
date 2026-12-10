@@ -69,6 +69,11 @@ def main():
                 renewed += 1
 
         print(f"Policy refresh complete: {renewed} of {len(sites)} active sites refreshed.")
+    except Exception:
+        db.record_job_run(session, "policy_refresh", success=False)
+        raise
+    else:
+        db.record_job_run(session, "policy_refresh", success=True)
     finally:
         session.close()
 
