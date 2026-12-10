@@ -11,8 +11,10 @@ __pycache__/
 docs/
 HANDOFF-SUBSIDIARY-NETWORK-ROLES.md
 
-# Rule 1: every .md is local-only. CLAUDE.md and README.md are the
-# only exceptions.
+# Rule 1: every .md is local-only. CLAUDE.md is the only exception.
+# (Round 12 Z0: README.md's exception was removed when it was
+# untracked along with the other 16 — the repo now has no front page
+# on GitHub until/unless a clean replacement is written and explicitly
+# allowed back in here.)
 *.md
 !CLAUDE.md
-!README.md
