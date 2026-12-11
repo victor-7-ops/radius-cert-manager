@@ -72,6 +72,15 @@ class Config:
         self.token = _require_env("SITE_TOKEN")
         self.site_cn = _require_env("SITE_CN")
         self.site_id = os.environ.get("SITE_ID", self.site_cn)
+        # Round 13 B: Android's Wi-Fi "Domain" field is suffix-matched, so
+        # it cannot match a bare label like topline-freeradius1. The CN
+        # stays as-is (Site.radius_cn is unique and the hub validates CSR
+        # CN against it, app/cert_service.py:382) -- this only adds extra
+        # SANs alongside it, e.g. an FQDN. Comma-separated, each entry
+        # emitted as DNS: or IP: per _is_ip in _generate_key_and_csr.
+        self.site_extra_sans = [
+            s.strip() for s in os.environ.get("SITE_EXTRA_SANS", "").split(",") if s.strip()
+        ]
         self.cert_dir = Path(os.environ.get("CERT_DIR", "/etc/freeradius/3.0/certs"))
         self.state_dir = Path(os.environ.get("STATE_DIR", "/var/lib/certmanager-agent"))
         self.policy_dir = Path(os.environ.get("POLICY_DIR", "/etc/freeradius/3.0"))
@@ -471,11 +480,35 @@ def fetch_and_install_clients_conf(cfg: Config, session: requests.Session) -> bo
     return False
 
 
-def _generate_key_and_csr(cn: str, work_dir: Path) -> tuple[Path, Path]:
+def _is_ip(val: str) -> bool:
+    import ipaddress
+    try:
+        ipaddress.ip_address(val)
+        return True
+    except ValueError:
+        return False
+
+
+def _san_entries(cn: str, extra_sans: list[str]) -> list[str]:
+    """CN first, then each extra SAN, each rendered as IP: or DNS: per
+    _is_ip -- an extra SAN can be an IP just as easily as a hostname."""
+    values = [cn] + list(extra_sans)
+    return [f"IP:{v}" if _is_ip(v) else f"DNS:{v}" for v in values]
+
+
+def _generate_key_and_csr(cn: str, work_dir: Path, extra_sans: list[str] | None = None) -> tuple[Path, Path]:
     """Generates an EC P-256 key and CSR via openssl — never via a
     serialization path that could re-encrypt the key (§3.4 trap: the
     private key must never leave this box and must never end up
-    password-protected, or FreeRADIUS's TLS stack rejects it)."""
+    password-protected, or FreeRADIUS's TLS stack rejects it).
+
+    Round 13 B: extra_sans must survive BOTH the primary (-addext) path
+    and the fallback for OpenSSL versions without -addext support. The
+    fallback previously dropped SANs entirely rather than just the extras
+    -- a box on an older OpenSSL would silently issue a single-SAN (or
+    no-SAN) cert and Android would fail there with nothing in the logs
+    pointing at why. The fallback here uses a temp -config file's
+    [v3_req] section instead, which every OpenSSL version supports."""
     work_dir.mkdir(parents=True, exist_ok=True)
     key_path = work_dir / "server_new.key"
     csr_path = work_dir / "server_new.csr"
@@ -485,25 +518,29 @@ def _generate_key_and_csr(cn: str, work_dir: Path) -> tuple[Path, Path]:
         raise RuntimeError(f"key generation failed: {keygen.stderr}")
     key_path.chmod(0o600)
 
-    def _is_ip(val: str) -> bool:
-        import ipaddress
-        try:
-            ipaddress.ip_address(val)
-            return True
-        except ValueError:
-            return False
+    san_list = _san_entries(cn, extra_sans or [])
+    san_val = ",".join(san_list)
 
-    san_val = f"IP:{cn}" if _is_ip(cn) else f"DNS:{cn}"
     csr = _run([
         "openssl", "req", "-new", "-key", str(key_path), "-out", str(csr_path),
         "-subj", f"/CN={cn}",
         "-addext", f"subjectAltName = {san_val}",
     ])
     if csr.returncode != 0:
-        # Fallback for OpenSSL versions that do not support -addext
+        config_path = work_dir / "server_new_req.cnf"
+        config_path.write_text(
+            "[req]\n"
+            "distinguished_name = req_distinguished_name\n"
+            "req_extensions = v3_req\n"
+            "prompt = no\n\n"
+            "[req_distinguished_name]\n"
+            f"CN = {cn}\n\n"
+            "[v3_req]\n"
+            f"subjectAltName = {san_val}\n"
+        )
         csr = _run([
             "openssl", "req", "-new", "-key", str(key_path), "-out", str(csr_path),
-            "-subj", f"/CN={cn}",
+            "-config", str(config_path),
         ])
     if csr.returncode != 0:
         raise RuntimeError(f"CSR generation failed: {csr.stderr}")
@@ -514,7 +551,7 @@ def _generate_key_and_csr(cn: str, work_dir: Path) -> tuple[Path, Path]:
 def renew_server_cert(cfg: Config, session: requests.Session) -> bool:
     work_dir = cfg.state_dir / "staging"
     try:
-        key_path, csr_path = _generate_key_and_csr(cfg.site_cn, work_dir)
+        key_path, csr_path = _generate_key_and_csr(cfg.site_cn, work_dir, extra_sans=cfg.site_extra_sans)
     except RuntimeError:
         logger.exception("could not generate key/CSR for server cert renewal")
         return False

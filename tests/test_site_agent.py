@@ -52,6 +52,7 @@ def _make_cfg(tmp_path):
     cfg.agent_install_dir = tmp_path / "agent-install"
     cfg.agent_install_dir.mkdir(parents=True, exist_ok=True)
     cfg.restore_check_result_path = tmp_path / "restore_check_result.json"
+    cfg.site_extra_sans = []
     return cfg
 
 
@@ -353,7 +354,7 @@ def test_renew_server_cert_refreshes_base_and_remerges_existing_crl(tmp_path, mo
     )
     monkeypatch.setattr(
         site_agent, "_generate_key_and_csr",
-        lambda cn, work_dir: _fake_keypair(work_dir),
+        lambda cn, work_dir, extra_sans=None: _fake_keypair(work_dir),
     )
     install_calls = []
     monkeypatch.setattr(
@@ -377,7 +378,7 @@ def test_renew_server_cert_rejects_when_hub_rejects_csr(tmp_path, monkeypatch):
     monkeypatch.setattr(site_agent, "_run", lambda cmd, **k: _ok())
     monkeypatch.setattr(
         site_agent, "_generate_key_and_csr",
-        lambda cn, work_dir: _fake_keypair(work_dir),
+        lambda cn, work_dir, extra_sans=None: _fake_keypair(work_dir),
     )
 
     ok = site_agent.renew_server_cert(cfg, session)
@@ -395,7 +396,7 @@ def test_renew_server_cert_installs_returned_cert_on_success(tmp_path, monkeypat
 
     monkeypatch.setattr(
         site_agent, "_generate_key_and_csr",
-        lambda cn, work_dir: _fake_keypair(work_dir),
+        lambda cn, work_dir, extra_sans=None: _fake_keypair(work_dir),
     )
     install_calls = []
     monkeypatch.setattr(
@@ -831,3 +832,112 @@ def test_dual_hub_failover_on_502_bad_gateway(tmp_path):
         "https://primary-hub.internal/api/site/checkin",
         "https://secondary-hub.internal/api/site/checkin",
     ]
+
+
+def test_san_entries_no_extras_matches_today(tmp_path):
+    assert site_agent._san_entries("radius-x.internal", []) == ["DNS:radius-x.internal"]
+
+
+def test_san_entries_appends_extra_sans():
+    assert site_agent._san_entries("radius-x.internal", ["radius-x.example.com"]) == [
+        "DNS:radius-x.internal",
+        "DNS:radius-x.example.com",
+    ]
+
+
+def test_san_entries_multiple_extra_sans():
+    result = site_agent._san_entries("cn", ["a.example.com", "b.example.com"])
+    assert result == ["DNS:cn", "DNS:a.example.com", "DNS:b.example.com"]
+
+
+def test_san_entries_ip_extra_san_uses_ip_prefix():
+    assert site_agent._san_entries("radius-x.internal", ["10.0.0.5"]) == [
+        "DNS:radius-x.internal",
+        "IP:10.0.0.5",
+    ]
+
+
+def _csr_san_text(csr_path: Path) -> str:
+    result = site_agent._run(["openssl", "req", "-noout", "-text", "-in", str(csr_path)])
+    assert result.returncode == 0, result.stderr
+    return result.stdout
+
+
+def test_generate_key_and_csr_no_extra_sans_is_regression_safe(tmp_path):
+    key_path, csr_path = site_agent._generate_key_and_csr("radius-x.internal", tmp_path)
+    assert key_path.exists() and csr_path.exists()
+    text = _csr_san_text(csr_path)
+    assert "DNS:radius-x.internal" in text
+    assert text.count("DNS:") == 1
+
+
+def test_generate_key_and_csr_with_extra_sans(tmp_path):
+    _key_path, csr_path = site_agent._generate_key_and_csr(
+        "radius-x.internal", tmp_path, extra_sans=["radius-x.example.com"]
+    )
+    text = _csr_san_text(csr_path)
+    assert "DNS:radius-x.internal" in text
+    assert "DNS:radius-x.example.com" in text
+
+
+def test_generate_key_and_csr_extra_san_as_ip(tmp_path):
+    _key_path, csr_path = site_agent._generate_key_and_csr(
+        "radius-x.internal", tmp_path, extra_sans=["10.0.0.9"]
+    )
+    text = _csr_san_text(csr_path)
+    assert "IP Address:10.0.0.9" in text or "10.0.0.9" in text
+
+
+def test_generate_key_and_csr_fallback_path_still_gets_extra_sans(tmp_path, monkeypatch):
+    """Simulates an OpenSSL without -addext support: the primary call
+    fails, the fallback (-config file) must carry the SAME extra SANs,
+    not drop them."""
+    real_run = site_agent._run
+
+    def _fake_run(cmd, **kwargs):
+        if "-addext" in cmd:
+            return MagicMock(returncode=1, stdout="", stderr="unknown option -addext")
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(site_agent, "_run", _fake_run)
+
+    _key_path, csr_path = site_agent._generate_key_and_csr(
+        "radius-x.internal", tmp_path, extra_sans=["radius-x.example.com", "10.0.0.9"]
+    )
+    text = _csr_san_text(csr_path)
+    assert "DNS:radius-x.internal" in text
+    assert "DNS:radius-x.example.com" in text
+    assert "10.0.0.9" in text
+
+
+def test_generate_key_and_csr_both_openssl_paths_produce_identical_sans(tmp_path):
+    primary_dir = tmp_path / "primary"
+    fallback_dir = tmp_path / "fallback"
+    primary_dir.mkdir()
+    fallback_dir.mkdir()
+
+    _key1, csr1 = site_agent._generate_key_and_csr(
+        "radius-x.internal", primary_dir, extra_sans=["radius-x.example.com", "10.0.0.9"]
+    )
+
+    real_run = site_agent._run
+
+    def _force_fallback(cmd, **kwargs):
+        if "-addext" in cmd:
+            return MagicMock(returncode=1, stdout="", stderr="unknown option -addext")
+        return real_run(cmd, **kwargs)
+
+    import unittest.mock as _mock
+    with _mock.patch.object(site_agent, "_run", side_effect=_force_fallback):
+        _key2, csr2 = site_agent._generate_key_and_csr(
+            "radius-x.internal", fallback_dir, extra_sans=["radius-x.example.com", "10.0.0.9"]
+        )
+
+    def _san_line(csr_path):
+        text = _csr_san_text(csr_path)
+        for line in text.splitlines():
+            if "DNS:" in line or "IP Address:" in line:
+                return line.strip()
+        return ""
+
+    assert _san_line(csr1) == _san_line(csr2)
