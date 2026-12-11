@@ -25,29 +25,26 @@ today's backup's exact filename.
 Passphrase (only needed for the legacy .cmbk format) comes from
 $BACKUP_PASSPHRASE if set, otherwise prompted.
 
-Round 12 Z1: records its own run via scripts.record_job_run, same as
-backup_push.sh. KNOWN GAP, flagged rather than silently worked around:
-deploy/backup-restore-check.service runs this on each CM4
-(topline-freeradius1/2), a different host from the hub that owns the
-ScheduledJobRun table -- record_job_run's own db.make_engine() call
-can't reach a DB file that isn't on this host's filesystem at all. The
-call below is still made (and still safe -- record_job_run.py never
-lets a recording failure look like a check failure), but on a CM4 it
-will reliably fail to record anything, which means the Health page
-will show "restore_check: never run" even when the drill is actually
-running weekly and passing. Closing that gap for real means either
-bridging through the existing site-agent checkin channel
-(deploy/agent/site_agent.py already talks to the hub authenticated,
-per-site) or running an equivalent check against the pre-push tarball
-on the hub itself (backup_push.sh already builds one locally before
-shipping it) -- a decision deliberately left to Victor rather than
-guessed at here, since either one is bigger than this file.
+Round 12 Z1: calls scripts.record_job_run directly too, but this
+reliably no-ops here -- deploy/backup-restore-check.service runs this
+on each CM4 (topline-freeradius1/2), a different host from the hub
+that owns the ScheduledJobRun table, so db.make_engine() can't reach
+it. What actually closes the gap: this also drops its result as JSON
+at $RESTORE_CHECK_RESULT_PATH (default
+/var/lib/certmanager-agent/restore_check_result.json), the same path
+deploy/agent/site_agent.py reads on its next check-in and forwards to
+the hub authenticated, where app/routes/site.py's checkin handler
+records it. Whichever user this service runs as needs write access to
+that path -- a one-time host permission fix (see
+deploy/agent/site_agent.py's Config for the matching env var).
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
 import getpass
+import json
 import os
 import shutil
 import sqlite3
@@ -82,6 +79,24 @@ def _record(success: bool) -> None:
             session.close()
     except Exception as exc:
         print(f"restore_check: FAILED to record telemetry (success={success}): {exc!r}", file=sys.stderr)
+
+    _write_result_for_agent(success)
+
+
+def _write_result_for_agent(success: bool) -> None:
+    """The part that actually reaches the Health page on a CM4 -- see
+    module docstring. Best-effort, same safety contract as _record."""
+    path = Path(os.environ.get(
+        "RESTORE_CHECK_RESULT_PATH", "/var/lib/certmanager-agent/restore_check_result.json"
+    ))
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({
+            "success": success,
+            "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        }))
+    except Exception as exc:
+        print(f"restore_check: FAILED to write {path} for site_agent to forward: {exc!r}", file=sys.stderr)
 
 
 def check_restore(archive_path: Path, passphrase: str, scratch_dir: Path) -> int:

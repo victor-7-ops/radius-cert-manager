@@ -85,6 +85,7 @@ def get_router(deps) -> APIRouter:
         freeradius_ok = payload.get("freeradius_ok")
         reported_crl_sha256 = payload.get("crl_sha256")
         server_cert_serial = payload.get("server_cert_serial")
+        restore_check_result = payload.get("restore_check_result")
 
         site.last_seen_at = _now()
         site.agent_version = agent_version
@@ -113,6 +114,24 @@ def get_router(deps) -> APIRouter:
             detail=f"freeradius_ok={freeradius_ok} agent_version={agent_version}",
             subsidiary=site.subsidiary, site_id=site.id,
         )
+
+        # Round 12 Z1 bridge: scripts/restore_check.py runs on this
+        # site's own box, a different host from this DB -- it can't
+        # call db.record_job_run itself, so the agent forwards its last
+        # result here instead. Any site's check-in can carry this; the
+        # job itself isn't per-site, just whichever CM4 happens to
+        # report it first each run.
+        if isinstance(restore_check_result, dict) and "success" in restore_check_result:
+            try:
+                checked_at = datetime.datetime.fromisoformat(restore_check_result["checked_at"])
+            except (KeyError, ValueError):
+                checked_at = None
+            db.record_job_run(
+                session, "restore_check",
+                success=bool(restore_check_result["success"]),
+                now=checked_at,
+            )
+
         session.commit()
 
         return {

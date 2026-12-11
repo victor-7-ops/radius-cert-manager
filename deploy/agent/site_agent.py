@@ -89,6 +89,19 @@ class Config:
             os.environ.get("RADIUS_ADAPTER_PATH", "/opt/certmanager/deploy/radius/authorize_policy.py")
         )
         self.request_timeout = float(os.environ.get("REQUEST_TIMEOUT_SECONDS", "30"))
+        # Round 12 Z1 bridge: scripts/restore_check.py runs on this same
+        # CM4 (deploy/backup-restore-check.service) but can't reach the
+        # hub's ScheduledJobRun table directly -- it's a different host.
+        # It drops its result here instead; this agent, which already
+        # talks to the hub authenticated, forwards it on the next
+        # check-in. Whichever user runs backup-restore-check.service
+        # (topline-freeradius1 on fr1, certmanager-backup on fr2, per
+        # that service's own header comment) needs write access to this
+        # path -- a one-time host permission fix, not something this
+        # script sets up.
+        self.restore_check_result_path = Path(
+            os.environ.get("RESTORE_CHECK_RESULT_PATH", "/var/lib/certmanager-agent/restore_check_result.json")
+        )
         self.hub_ca_bundle = _require_ca_bundle()
         self.policy_public_key_file = _require_file_env("POLICY_PUBLIC_KEY_FILE")
         # Where this script itself (and the app/ it imports) actually lives
@@ -546,6 +559,23 @@ def renew_server_cert(cfg: Config, session: requests.Session) -> bool:
     return _install_with_safety(cfg, staged, label="server-cert")
 
 
+def _read_restore_check_result(cfg: Config) -> dict | None:
+    """Round 12 Z1 bridge: forward whatever scripts/restore_check.py
+    last dropped at cfg.restore_check_result_path. Best-effort -- a
+    missing or unreadable file just means nothing to forward this pass,
+    not a check-in failure."""
+    try:
+        if not cfg.restore_check_result_path.exists():
+            return None
+        data = json.loads(cfg.restore_check_result_path.read_text())
+        if "success" not in data or "checked_at" not in data:
+            return None
+        return {"success": bool(data["success"]), "checked_at": data["checked_at"]}
+    except Exception:
+        logger.exception("could not read restore_check_result_path -- skipping this pass")
+        return None
+
+
 def run_once(cfg: Config) -> int:
     cfg.state_dir.mkdir(parents=True, exist_ok=True)
     session = requests.Session()
@@ -563,6 +593,7 @@ def run_once(cfg: Config) -> int:
     server_cert_path = cfg.cert_dir / cfg.server_cert_filename
     server_cert_serial = _server_cert_serial(server_cert_path) if server_cert_path.exists() else None
     freeradius_ok = _freeradius_is_active(cfg.freeradius_service)
+    restore_check_result = _read_restore_check_result(cfg)
 
     try:
         resp = _hub_request(
@@ -575,6 +606,7 @@ def run_once(cfg: Config) -> int:
                 "freeradius_ok": freeradius_ok,
                 "crl_sha256": reported_crl_sha256,
                 "server_cert_serial": server_cert_serial,
+                "restore_check_result": restore_check_result,
             },
             headers=headers,
             timeout=cfg.request_timeout,

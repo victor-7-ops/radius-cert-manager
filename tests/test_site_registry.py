@@ -131,6 +131,57 @@ def test_checkin_succeeds_with_valid_token_and_updates_last_seen(tmp_path, monke
     assert site.last_reported_freeradius_ok is True
 
 
+def test_checkin_forwards_restore_check_result_to_job_health(tmp_path, monkeypatch, throwaway_pki):
+    """Round 12 Z1 bridge: scripts/restore_check.py can't reach the
+    hub's DB directly (different host) -- site_agent.py forwards its
+    last result on check-in instead, and this is where it lands."""
+    from app import job_health
+
+    app, client, app_settings = _make_app(tmp_path, monkeypatch, throwaway_pki)
+    body, session = _create_site_via_api(client, app_settings)
+    token = body["token"]
+
+    resp = client.post(
+        "/api/site/checkin",
+        json={
+            "agent_version": "1.0.0",
+            "freeradius_ok": True,
+            "crl_sha256": None,
+            "restore_check_result": {"success": True, "checked_at": "2026-12-11T01:00:00+00:00"},
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200, resp.text
+
+    engine = db.make_engine(str(app_settings.db_path))
+    verify_session = db.make_session_factory(engine)()
+    results = {job.name: job for job in job_health.evaluate_job_health(verify_session)}
+    assert results["restore_check"].overdue is False
+    assert results["restore_check"].last_success is True
+
+
+def test_checkin_ignores_malformed_restore_check_result(tmp_path, monkeypatch, throwaway_pki):
+    app, client, app_settings = _make_app(tmp_path, monkeypatch, throwaway_pki)
+    body, session = _create_site_via_api(client, app_settings)
+    token = body["token"]
+
+    resp = client.post(
+        "/api/site/checkin",
+        json={
+            "agent_version": "1.0.0", "freeradius_ok": True, "crl_sha256": None,
+            "restore_check_result": {"success": True, "checked_at": "not-a-real-timestamp"},
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200, resp.text
+
+    engine = db.make_engine(str(app_settings.db_path))
+    verify_session = db.make_session_factory(engine)()
+    row = verify_session.get(db.ScheduledJobRun, "restore_check")
+    assert row is not None  # malformed checked_at falls back to now(), still recorded
+    assert row.last_success is True
+
+
 def test_checkin_flags_renewal_due_when_site_has_no_server_cert_yet(tmp_path, monkeypatch, throwaway_pki):
     app, client, app_settings = _make_app(tmp_path, monkeypatch, throwaway_pki)
     body, session = _create_site_via_api(client, app_settings)
