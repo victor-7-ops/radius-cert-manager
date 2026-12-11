@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block title %}Android setup — Certificate Manager{% endblock %}
+{% block content %}
+<div class="max-w-lg mx-auto">
+  <h1 class="text-2xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight font-mono">{{ cert.cn }}</h1>
+  <p class="text-sm text-slate-500 dark:text-slate-400 mb-6">
+    Page expires in {{ page_expires_minutes }} minutes.
+  </p>
+
+  <!--
+    Round 13 F placeholder -- the real page is built from
+    android-install-page-mockup.html (repo root, local-only) once the two
+    handset tests (p12-embedded-CA, WIFI: QR) report back. Keeping this
+    minimal until then so E's routes/tokens are testable without
+    prejudging F's layout.
+  -->
+  <div class="card p-6 space-y-4 anim-rise">
+    <a href="/certs/{{ serial }}/install/android/ca.crt?token={{ page_token }}" class="btn-secondary block text-center">
+      Step 1: Install CA certificate
+    </a>
+    <a href="/certs/{{ serial }}/install/android/cert.p12?token={{ page_token }}" class="btn-primary block text-center">
+      Step 2: Install your certificate
+    </a>
+    <div>
+      <div class="text-sm font-medium text-slate-700 dark:text-slate-200 mb-1.5">Domain (for manual Wi-Fi setup)</div>
+      <code class="font-mono text-sm">{{ server_name_suffix }}</code>
+    </div>
+  </div>
+</div>
+{% endblock %}

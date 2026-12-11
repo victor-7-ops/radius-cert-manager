@@ -938,3 +938,123 @@ def test_bulk_action_skips_canary_cert_but_processes_others(app_settings, throwa
     session.expire_all()
     assert session.query(db.Certificate).filter_by(cn="canary-bulk-target").one().status == db.CertStatus.active
     assert session.query(db.Certificate).filter_by(cn="normal-bulk-target").one().status == db.CertStatus.revoked
+
+
+def test_android_install_page_does_not_consume_bundle(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "android-page-admin", db.AdminRole.admin)
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+    client.post("/certs/issue", data={"cn": "android-page-device", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    cert = session.query(db.Certificate).filter_by(cn="android-page-device").one()
+    token = auth.make_bundle_qr_token(app_settings.secret_key, cert.serial)
+
+    anon_client = TestClient(app)
+    resp1 = anon_client.get(f"/certs/{cert.serial}/install/android", params={"token": token})
+    assert resp1.status_code == 200
+    resp2 = anon_client.get(f"/certs/{cert.serial}/install/android", params={"token": token})
+    assert resp2.status_code == 200
+
+
+def test_android_install_ca_crt_fetchable_twice(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "android-ca-admin", db.AdminRole.admin)
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+    client.post("/certs/issue", data={"cn": "android-ca-device", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    cert = session.query(db.Certificate).filter_by(cn="android-ca-device").one()
+    page_token = auth.make_android_page_token(app_settings.secret_key, cert.serial)
+
+    anon_client = TestClient(app)
+    resp1 = anon_client.get(f"/certs/{cert.serial}/install/android/ca.crt", params={"token": page_token})
+    assert resp1.status_code == 200
+    assert resp1.headers["content-type"] == "application/x-x509-ca-cert"
+
+    resp2 = anon_client.get(f"/certs/{cert.serial}/install/android/ca.crt", params={"token": page_token})
+    assert resp2.status_code == 200
+
+
+def test_android_install_p12_allows_retries_then_410s(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "android-p12-admin", db.AdminRole.admin)
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+    client.post("/certs/issue", data={"cn": "android-p12-device", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    cert = session.query(db.Certificate).filter_by(cn="android-p12-device").one()
+    page_token = auth.make_android_page_token(app_settings.secret_key, cert.serial)
+
+    anon_client = TestClient(app)
+    url = f"/certs/{cert.serial}/install/android/cert.p12"
+    # ANDROID_P12_MAX_ATTEMPTS is 3: first two reads must still succeed
+    # (a fumbled download is normal), the third actually consumes.
+    resp1 = anon_client.get(url, params={"token": page_token})
+    assert resp1.status_code == 200
+    resp2 = anon_client.get(url, params={"token": page_token})
+    assert resp2.status_code == 200
+    resp3 = anon_client.get(url, params={"token": page_token})
+    assert resp3.status_code == 200
+    resp4 = anon_client.get(url, params={"token": page_token})
+    assert resp4.status_code == 410
+
+
+def test_android_install_routes_reject_expired_page_token(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "android-expired-admin", db.AdminRole.admin)
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+    client.post("/certs/issue", data={"cn": "android-expired-device", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    cert = session.query(db.Certificate).filter_by(cn="android-expired-device").one()
+
+    anon_client = TestClient(app)
+    bad_token = "not-a-real-token"
+    resp1 = anon_client.get(f"/certs/{cert.serial}/install/android/ca.crt", params={"token": bad_token})
+    assert resp1.status_code == 403
+    resp2 = anon_client.get(f"/certs/{cert.serial}/install/android/cert.p12", params={"token": bad_token})
+    assert resp2.status_code == 403
+
+    # the ORIGINAL qr token must not work on the android-page-scoped
+    # routes -- the two token namespaces are deliberately isolated
+    qr_token = auth.make_bundle_qr_token(app_settings.secret_key, cert.serial)
+    resp3 = anon_client.get(f"/certs/{cert.serial}/install/android/ca.crt", params={"token": qr_token})
+    assert resp3.status_code == 403
+
+
+def test_smart_install_apple_and_zip_unaffected_by_android_page(app_settings, throwaway_pki, monkeypatch):
+    """Regression guard: adding the Android page/token must not change
+    smart_install's existing behavior for other platforms."""
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "android-regress-admin", db.AdminRole.admin)
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+    client.post("/certs/issue", data={"cn": "android-regress-mac", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    cert = session.query(db.Certificate).filter_by(cn="android-regress-mac").one()
+    token = auth.make_bundle_qr_token(app_settings.secret_key, cert.serial)
+
+    anon_client = TestClient(app)
+    resp = anon_client.get(
+        f"/certs/{cert.serial}/install",
+        params={"token": token},
+        headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"},
+    )
+    assert resp.status_code == 200
+    assert resp.headers["content-type"] == "application/x-apple-as-config"

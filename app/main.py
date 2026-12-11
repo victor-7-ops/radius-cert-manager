@@ -83,6 +83,7 @@ class RouteDeps:
     store_pending_bundle: callable
     take_pending_bundle: callable
     peek_pending_bundle: callable
+    take_android_p12: callable
     store_pending_password: callable
     peek_pending_password: callable
     regenerate_and_push_crl: callable
@@ -252,7 +253,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # consumer. Each store is opportunistically swept for stale entries
     # (by insertion time, not last access) on every write, bounding both
     # how long secrets linger and how large these dicts can grow.
-    _PENDING_TTL_SECONDS = 15 * 60
+    # Round 13 E2: was 15 min, shorter than ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS
+    # (30 min, app/auth.py) -- a slow Android employee could reach a
+    # live-looking page whose p12 had already evaporated. Raised to match.
+    # Safe for every other flow too: a longer TTL only means an abandoned
+    # secret lingers a bit longer before the sweep, still bounded by the
+    # same mechanism -- not worth a second constant for one platform.
+    _PENDING_TTL_SECONDS = 30 * 60
 
     def _sweep_stale(store: dict[str, tuple[float, object]], now: float, ttl: float) -> None:
         for stale_key in [k for k, (ts, _) in store.items() if now - ts > ttl]:
@@ -279,6 +286,27 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # since-expired QR link, a retry) never burns the one real
         # delivery on its own.
         pending_passwords.pop(serial, None)
+        return entry[1] if entry is not None else None
+
+    # Round 13 E3: a fumbled download on a phone (browser killed mid-
+    # transfer, "Install a certificate" dismissed, switched apps) is
+    # normal and must not immediately 410 the employee out. Allow a few
+    # reads of the SAME bundle before it's actually consumed -- counted
+    # per serial, swept on the same schedule as the bundle itself so an
+    # abandoned attempt count doesn't outlive the bundle it was counting.
+    ANDROID_P12_MAX_ATTEMPTS = 3
+    _android_p12_attempts: dict[str, tuple[float, int]] = {}
+
+    def take_android_p12(serial: str):
+        now = time.monotonic()
+        _sweep_stale(_android_p12_attempts, now, _PENDING_TTL_SECONDS)
+        _, used = _android_p12_attempts.get(serial, (now, 0))
+        used += 1
+        if used >= ANDROID_P12_MAX_ATTEMPTS:
+            _android_p12_attempts.pop(serial, None)
+            return take_pending_bundle(serial)
+        _android_p12_attempts[serial] = (now, used)
+        entry = pending_bundles.get(serial)
         return entry[1] if entry is not None else None
 
     # Export password shown on the delivery screen (handoff §6.4) —
@@ -480,6 +508,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         liveness_token=settings.liveness_token,
         store_pending_bundle=store_pending_bundle,
         take_pending_bundle=take_pending_bundle,
+        take_android_p12=take_android_p12,
         peek_pending_bundle=peek_pending_bundle,
         store_pending_password=store_pending_password,
         peek_pending_password=peek_pending_password,

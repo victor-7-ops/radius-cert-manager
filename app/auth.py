@@ -155,6 +155,36 @@ def verify_bundle_qr_token(secret_key: str, token: str) -> str | None:
     return payload.get("serial")
 
 
+# Round 13 E1: the Android install page runs longer than the QR token's
+# 10-minute window -- the employee bounces to Settings and back three
+# times (CA cert, client cert, Wi-Fi network) before it's done. A
+# separate token, separate salt, so a leaked/expired page token can never
+# be replayed as the original QR token (same isolation reasoning as
+# cm-bundle-qr above) or vice versa. The QR token is still verified once,
+# at page load, and never reused after that.
+ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS = 1800
+
+
+def _android_page_serializer(secret_key: str) -> URLSafeTimedSerializer:
+    return URLSafeTimedSerializer(secret_key, salt="cm-android-page")
+
+
+def make_android_page_token(secret_key: str, serial: str) -> str:
+    return _android_page_serializer(secret_key).dumps({"serial": serial})
+
+
+def verify_android_page_token(secret_key: str, token: str) -> str | None:
+    """Returns the serial the token was minted for, or None if missing,
+    tampered with, or older than ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS."""
+    try:
+        payload = _android_page_serializer(secret_key).loads(
+            token, max_age=ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS
+        )
+    except (BadSignature, SignatureExpired):
+        return None
+    return payload.get("serial")
+
+
 class LoginResult:
     def __init__(self, ok: bool, admin: Admin | None = None, locked: bool = False):
         self.ok = ok

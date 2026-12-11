@@ -841,6 +841,90 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             headers={"Content-Disposition": f'attachment; filename="{folder_name}.zip"'},
         )
 
+    # Round 13 E: Android's guided install page. Not yet wired as
+    # smart_install's Android branch -- that switch happens alongside F's
+    # real template (android-install-page-mockup.html), once the two
+    # handset tests decide its shape. Built now because the token model
+    # and the two download routes below don't depend on that outcome.
+    @router.get("/certs/{serial}/install/android")
+    def android_install_page(request: Request, serial: str, token: str = ""):
+        """Mints a separate, longer-lived page token (app/auth.py's
+        ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS) from the original QR token,
+        verified here once. The page itself must PEEK the bundle, never
+        consume it -- its own ca.crt/cert.p12 links are the only things
+        that may actually take it, or a page reload burns the one real
+        delivery before the employee gets to step 2."""
+        ip = request.client.host if request.client else "unknown"
+        if rate_limit.is_rate_limited(f"bundle-qr:{ip}", max_requests=20, window_seconds=60):
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts — wait a minute and try again.")
+        if auth.verify_bundle_qr_token(deps.secret_key, token) != serial:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "invalid or expired link")
+        session = deps.get_db_session()
+        cert = session.scalar(select(db.Certificate).where(db.Certificate.serial == serial))
+        if cert is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+        if not deps.peek_pending_bundle(serial):
+            raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+
+        page_token = auth.make_android_page_token(deps.secret_key, serial)
+        return templates.TemplateResponse(
+            request,
+            "android_install.html",
+            {
+                "cert": cert,
+                "serial": serial,
+                "page_token": page_token,
+                "ssids": _ssids_for_cert(session, cert),
+                "server_name_suffix": deps.settings.server_name_suffix,
+                "page_expires_minutes": auth.ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS // 60,
+            },
+        )
+
+    @router.get("/certs/{serial}/install/android/ca.crt")
+    def android_install_ca_cert(request: Request, serial: str, token: str = ""):
+        """The ROOT cert, not the chain or the intermediate (same
+        reasoning as the Windows event-12013 comment near
+        _build_onboard_zip above). Never consumes -- a CA cert is public
+        and must be re-fetchable if the employee's first install attempt
+        at it fails."""
+        ip = request.client.host if request.client else "unknown"
+        if rate_limit.is_rate_limited(f"bundle-qr:{ip}", max_requests=20, window_seconds=60):
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts — wait a minute and try again.")
+        if auth.verify_android_page_token(deps.secret_key, token) != serial:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "invalid or expired link")
+        from app import pki
+
+        root_or_inter = deps.root_cert or deps.inter_cert
+        return Response(
+            content=pki.cert_to_pem(root_or_inter),
+            media_type="application/x-x509-ca-cert",
+            headers={"Content-Disposition": 'attachment; filename="topline-ca.crt"'},
+        )
+
+    @router.get("/certs/{serial}/install/android/cert.p12")
+    def android_install_p12(request: Request, serial: str, token: str = ""):
+        """The real delivery -- consumed here, but only after
+        ANDROID_P12_MAX_ATTEMPTS reads of the same bundle (deps.
+        take_android_p12), since a fumbled download on a phone is normal
+        and must not lock the employee out on the first try."""
+        ip = request.client.host if request.client else "unknown"
+        if rate_limit.is_rate_limited(f"bundle-qr:{ip}", max_requests=20, window_seconds=60):
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts — wait a minute and try again.")
+        if auth.verify_android_page_token(deps.secret_key, token) != serial:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "invalid or expired link")
+        session = deps.get_db_session()
+        cert = session.scalar(select(db.Certificate).where(db.Certificate.serial == serial))
+        if cert is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+        bundle = deps.take_android_p12(serial)
+        if bundle is None:
+            raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+        return Response(
+            content=bundle.data,
+            media_type="application/x-pkcs12",
+            headers={"Content-Disposition": f'attachment; filename="{cert.cn}.p12"'},
+        )
+
     @router.get("/certs/{serial}")
     def cert_detail(request: Request, serial: str, no_bundle: str = "", admin: db.Admin = Depends(deps.require_admin)):
         session = deps.get_db_session()
