@@ -21,6 +21,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, or_, select
 
 from app import auth, bulk_service, cert_service, crl_health, db, network_policy, rate_limit
+from app import config as config_module
 from app.routes import web_helpers as h
 from app.validation import CN_RE, normalize_employee_key, normalize_mac
 
@@ -542,6 +543,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             wifi_ssid=wifi_ssid,
             export_password=bundle.password,
             organization=cert.subsidiary,
+            tls_trusted_server_names=config_module.apple_tls_trusted_server_names(deps.settings),
         )
         return Response(
             content=cfg_bytes,
@@ -592,6 +594,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             wifi_ssid=wifi_ssid,
             export_password=bundle.password,
             organization=cert.subsidiary,
+            tls_trusted_server_names=config_module.apple_tls_trusted_server_names(deps.settings),
         )
         return Response(
             content=cfg_bytes,
@@ -615,6 +618,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         xml_content = windows_profile.generate_windows_wifi_xml(
             ssid=wifi_ssid,
             ca_cert=deps.root_cert or deps.inter_cert,
+            server_names=deps.settings.windows_server_names,
         )
         return Response(
             content=xml_content,
@@ -655,6 +659,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             wifi_ssid=ssids,
             export_password=bundle.password,
             organization=cert.subsidiary,
+            tls_trusted_server_names=config_module.apple_tls_trusted_server_names(deps.settings),
         )
 
         folder_name = _slugify(cert.employee_name or cert.cn)
@@ -730,7 +735,9 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr(f"{folder_name}/{p12_name}", bundle.data)
             for ssid, xml_name in zip(ssids, xml_names):
-                xml_content = windows_profile.generate_windows_wifi_xml(ssid=ssid, ca_cert=root_or_inter)
+                xml_content = windows_profile.generate_windows_wifi_xml(
+                    ssid=ssid, ca_cert=root_or_inter, server_names=deps.settings.windows_server_names,
+                )
                 zf.writestr(f"{folder_name}/{xml_name}", xml_content)
             zf.writestr(f"{folder_name}/{ca_name}", ca_pem)
             if root_pem is not None:
@@ -819,6 +826,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
                 wifi_ssid=_ssids_for_cert(session, cert),
                 export_password=bundle.password,
                 organization=cert.subsidiary,
+                tls_trusted_server_names=config_module.apple_tls_trusted_server_names(deps.settings),
             )
             return Response(
                 content=cfg_bytes,

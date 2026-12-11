@@ -118,6 +118,7 @@ def get_router(deps) -> APIRouter:
         bundle = deps.take_pending_bundle(serial)
         if bundle is None:
             raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+        from app import config as config_module
         from app import mobileconfig
         from fastapi import Response
 
@@ -131,6 +132,7 @@ def get_router(deps) -> APIRouter:
             wifi_ssid=wifi_ssid,
             export_password=bundle.password,
             organization=cert.subsidiary,
+            tls_trusted_server_names=config_module.apple_tls_trusted_server_names(deps.settings),
         )
         return Response(
             content=cfg_bytes,
@@ -153,6 +155,7 @@ def get_router(deps) -> APIRouter:
         xml_content = windows_profile.generate_windows_wifi_xml(
             ssid=wifi_ssid,
             ca_cert=deps.root_cert or deps.inter_cert,
+            server_names=deps.settings.windows_server_names,
         )
         return Response(
             content=xml_content,

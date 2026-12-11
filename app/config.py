@@ -49,6 +49,22 @@ class Settings(BaseSettings):
     radius_ssh_key: Path
     radius_ssh_user: str = "crlpush"
     wifi_ssid: str = "Corporate-WiFi"
+    # Round 13 C: app/windows_profile.py's server_names and
+    # app/mobileconfig.py's tls_trusted_server_names have existed since
+    # their generators were written but no caller has ever passed either
+    # -- every profile issued in the field validates the signing CA but
+    # accepts ANY server cert signed by it. Narrow exposure under
+    # mutual-auth EAP-TLS (no password to harvest), but exactly what
+    # server-name pinning exists to prevent. Empty default keeps today's
+    # unpinned behavior for any deployment that hasn't set this.
+    server_name_suffix: str = ""
+    # Windows <ServerNames> wants real server names, not a suffix -- and
+    # there's no sane DB-derivable source: a site's extra SANs
+    # (SITE_EXTRA_SANS) live only in that site's local agent .env file,
+    # never reported back to the hub. So this is a flat operator-set list
+    # rather than derived. Semicolon-separated, e.g.
+    # "radius-freeradius1.topline.internal;radius-freeradius2.topline.internal".
+    windows_server_names: str = ""
 
     alert_webhook_url: str | None = None
     expiry_alert_days: int = 7
@@ -110,3 +126,13 @@ class Settings(BaseSettings):
 def load_settings() -> Settings:
     # Fails fast on missing/malformed env — this is intentional (handoff §11).
     return Settings()
+
+
+def apple_tls_trusted_server_names(settings: Settings) -> list[str] | None:
+    """Round 13 C: Apple's TLSTrustedServerNames wants a suffix-matchable
+    pattern, not real names -- "*.topline.internal" pins to the domain
+    without listing every site. None when unset keeps today's unpinned
+    behavior (mobileconfig.py only emits the key when truthy)."""
+    if not settings.server_name_suffix:
+        return None
+    return [f"*.{settings.server_name_suffix}"]

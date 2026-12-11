@@ -123,3 +123,26 @@ def test_windows_profile_api_endpoint(app_settings, throwaway_pki, monkeypatch):
     # 404 for unknown serial
     bad_resp = client.get("/api/certs/nonexistent123/windows-profile")
     assert bad_resp.status_code == 404
+
+
+def test_generate_windows_wifi_xml_empty_server_names_keeps_today_behaviour(throwaway_pki):
+    """server_names defaults to "" -- must still produce valid, parseable
+    XML with no real server names asserted (today's unpinned behavior)."""
+    xml_str = windows_profile.generate_windows_wifi_xml(
+        ssid="Test-Corp-WiFi",
+        ca_cert=throwaway_pki["inter_cert"],
+    )
+    root = ET.fromstring(xml_str)
+    assert "WLANProfile" in root.tag
+    assert "<ServerNames></ServerNames>" in xml_str
+
+
+def test_generate_windows_wifi_xml_multiple_server_names():
+    import app.pki as pki_mod
+    cert, _key = pki_mod.build_self_signed_ca("Test CA", days=365)
+    xml_str = windows_profile.generate_windows_wifi_xml(
+        ssid="Test-Corp-WiFi",
+        ca_cert=cert,
+        server_names="radius-freeradius1.topline.internal;radius-freeradius2.topline.internal",
+    )
+    assert "radius-freeradius1.topline.internal;radius-freeradius2.topline.internal" in xml_str

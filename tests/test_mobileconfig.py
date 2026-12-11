@@ -182,3 +182,68 @@ def test_mobileconfig_api_endpoint(app_settings, throwaway_pki, monkeypatch):
     # Consumed
     resp2 = client.get(f"/api/certs/{serial}/mobileconfig")
     assert resp2.status_code == 410
+
+
+def test_mobileconfig_omits_tls_trusted_server_names_when_not_set(throwaway_pki):
+    key = pki.generate_private_key()
+    csr = pki.build_csr(key, "bob.jones")
+    serial = pki.generate_serial()
+    cert = pki.sign_client_cert(
+        csr, throwaway_pki["inter_cert"], throwaway_pki["inter_key"], serial, days=30
+    )
+    bundle = pki.build_pkcs12(
+        "bob.jones", key, cert, [throwaway_pki["inter_cert"]], password="pw"
+    )
+
+    xml_data = mobileconfig.generate_mobileconfig(
+        cn="bob.jones",
+        serial=serial,
+        pkcs12_data=bundle.data,
+        ca_cert=throwaway_pki["inter_cert"],
+        wifi_ssid="Acme-Corp-WiFi",
+        export_password="pw",
+    )
+    parsed = plistlib.loads(xml_data)
+    wifi_payload = parsed["PayloadContent"][2]
+    assert "TLSTrustedServerNames" not in wifi_payload["EAPClientConfiguration"]
+
+
+def test_mobileconfig_contains_tls_trusted_server_names_when_set(throwaway_pki):
+    key = pki.generate_private_key()
+    csr = pki.build_csr(key, "carol.lee")
+    serial = pki.generate_serial()
+    cert = pki.sign_client_cert(
+        csr, throwaway_pki["inter_cert"], throwaway_pki["inter_key"], serial, days=30
+    )
+    bundle = pki.build_pkcs12(
+        "carol.lee", key, cert, [throwaway_pki["inter_cert"]], password="pw"
+    )
+
+    xml_data = mobileconfig.generate_mobileconfig(
+        cn="carol.lee",
+        serial=serial,
+        pkcs12_data=bundle.data,
+        ca_cert=throwaway_pki["inter_cert"],
+        wifi_ssid="Acme-Corp-WiFi",
+        export_password="pw",
+        tls_trusted_server_names=["*.topline.internal"],
+    )
+    parsed = plistlib.loads(xml_data)
+    wifi_payload = parsed["PayloadContent"][2]
+    assert wifi_payload["EAPClientConfiguration"]["TLSTrustedServerNames"] == ["*.topline.internal"]
+
+
+def test_apple_tls_trusted_server_names_wildcard_from_suffix():
+    from app.config import Settings, apple_tls_trusted_server_names
+
+    settings = Settings.__new__(Settings)
+    object.__setattr__(settings, "server_name_suffix", "topline.internal")
+    assert apple_tls_trusted_server_names(settings) == ["*.topline.internal"]
+
+
+def test_apple_tls_trusted_server_names_none_when_suffix_empty():
+    from app.config import Settings, apple_tls_trusted_server_names
+
+    settings = Settings.__new__(Settings)
+    object.__setattr__(settings, "server_name_suffix", "")
+    assert apple_tls_trusted_server_names(settings) is None
