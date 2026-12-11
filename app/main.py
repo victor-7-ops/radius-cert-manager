@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session, scoped_session
 import datetime
 import urllib.request
 
-from app import auth, cert_service, crl_health, crl_push, db, expiry_alerts, fleet_health, fleet_watch, pki, reconcile, site_auth, site_service
+from app import auth, cert_service, crl_health, crl_push, db, expiry_alerts, fleet_health, fleet_watch, pki, reconcile, root_key_check, site_auth, site_service
 from app.config import Settings, load_settings
 from app.db import backfill_stale_crl_validity_days, init_db, make_engine, make_session_factory, run_once
 from app.routes.certs import get_router as get_certs_router
@@ -100,6 +100,7 @@ class RouteDeps:
     settings: Settings
     git_sha: str
     agent_source_dir: Path
+    root_key_check_result: object | None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -176,6 +177,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         root_cert = pki.load_cert_pem(ca_chain_path)
     else:
         root_cert = None
+
+    # A (Round 13): the root CA key must never be on the same host as the
+    # issuing key it signed -- see app/root_key_check.py. Never refuses to
+    # start; an operator mid-migration must not be locked out.
+    if root_cert is not None:
+        root_key_check_result = root_key_check.check_root_key_absence(settings.pki_path, root_cert)
+        root_key_check.log_startup_result(root_key_check_result)
+    else:
+        root_key_check_result = None
 
     # X3 (Round 10): the delta must be computed and reported BEFORE
     # import, not after -- import creates a DB row for every orphaned
@@ -488,6 +498,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         settings=settings,
         git_sha=git_sha,
         agent_source_dir=BASE_DIR.parent,
+        root_key_check_result=root_key_check_result,
     )
 
     templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))

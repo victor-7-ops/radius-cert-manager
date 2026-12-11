@@ -11,6 +11,21 @@
   </p>
 </div>
 
+{% if root_key_check %}
+  {% if root_key_check.root_key_found %}
+<div class="mb-6 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950 text-red-800 dark:text-red-300 px-4 py-3">
+  <strong>CRITICAL: root CA private key found on this host.</strong>
+  A single compromise of this box can mint trusted certs for anything,
+  indefinitely. Move it offline and reissue the intermediate.
+  <div class="mt-1 text-sm font-mono break-all">{{ root_key_check.matched_paths|join(", ") }}</div>
+</div>
+  {% else %}
+<div class="mb-6 rounded-lg border border-green-300 dark:border-green-800 bg-green-50 dark:bg-green-950 text-green-800 dark:text-green-300 px-4 py-3 text-sm">
+  Root CA key not present on this host ({{ root_key_check.checked_file_count }} file(s) checked).
+</div>
+  {% endif %}
+{% endif %}
+
 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
   <div class="stat-card anim-rise" style="animation-delay: 0ms">
     <div class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 {{ 'bg-red-50 dark:bg-red-950 text-red-600 dark:text-red-400' if crl.is_critical else 'bg-green-50 dark:bg-green-950 text-green-600 dark:text-green-400' }}">

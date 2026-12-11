@@ -234,6 +234,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             {
                 "admin": admin,
                 "git_sha": deps.git_sha,
+                "root_key_check": deps.root_key_check_result,
                 "crl": crl,
                 "retention": {
                     "cert_retention_days": deps.settings.cert_retention_days,
