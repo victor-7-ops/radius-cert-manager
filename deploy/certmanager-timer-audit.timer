@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily audit of installed vs expected certmanager timer units
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

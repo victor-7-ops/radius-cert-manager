@@ -17,7 +17,7 @@ from fastapi.responses import RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import func, select
 
-from app import crl_health, db, fleet_health, job_health, reconcile, retention
+from app import crl_health, db, fleet_health, job_health, reconcile, retention, timer_audit
 from app.routes import web_helpers as h
 
 
@@ -228,6 +228,13 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         # here as overdue, not be absent. See app/job_health.py.
         scheduled_jobs = job_health.evaluate_job_health(session, now)
 
+        # Round 14 G: compares deploy/*.timer against what's actually
+        # installed on the host (see app/timer_audit.py / scripts/
+        # check_timer_units.py) -- catches the install-time drift Y1's
+        # per-run telemetry can't (a timer that's never even enabled never
+        # gets the chance to log a ScheduledJobRun).
+        timer_status = timer_audit.read_timer_audit(deps.pki_path.parent, now)
+
         return templates.TemplateResponse(
             request,
             "health.html",
@@ -258,6 +265,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
                 "newly_alerted": [{"cn": c.cn, "expires_at": c.expires_at.date()} for c in newly_alerted],
                 "fleet": fleet,
                 "scheduled_jobs": scheduled_jobs,
+                "timer_status": timer_status,
                 "expiry_alert_days": deps.expiry_alert_days,
                 "slack_configured": bool(deps.alert_webhook_url),
                 **_crl_banner_context(session),

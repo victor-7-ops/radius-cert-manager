@@ -26,6 +26,33 @@
   {% endif %}
 {% endif %}
 
+{% if timer_status.missing %}
+<div class="mb-6 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-300 px-4 py-3 text-sm">
+  Timer install audit has never run on this host — scripts/check_timer_units.py has not been installed (deploy/certmanager-timer-audit.timer).
+</div>
+{% elif timer_status.stale %}
+<div class="mb-6 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950 text-amber-800 dark:text-amber-300 px-4 py-3 text-sm">
+  Timer install audit is stale — last checked {{ timer_status.checked_at }}.
+</div>
+{% elif not timer_status.clean %}
+<div class="mb-6 rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950 text-red-800 dark:text-red-300 px-4 py-3 text-sm space-y-1">
+  <strong>Timer unit drift detected.</strong>
+  {% if timer_status.expected_not_installed %}
+  <div>Expected but not installed: <span class="font-mono">{{ timer_status.expected_not_installed|join(", ") }}</span></div>
+  {% endif %}
+  {% if timer_status.orphans %}
+  <div>Installed but not expected (orphans): <span class="font-mono">{{ timer_status.orphans|join(", ") }}</span></div>
+  {% endif %}
+  {% if timer_status.not_enabled_or_failing %}
+  <div>Not enabled, or enabled but failing: <span class="font-mono">{{ timer_status.not_enabled_or_failing|join(", ") }}</span></div>
+  {% endif %}
+</div>
+{% else %}
+<div class="mb-6 rounded-lg border border-green-300 dark:border-green-800 bg-green-50 dark:bg-green-950 text-green-800 dark:text-green-300 px-4 py-3 text-sm">
+  Timer install audit clean — every expected timer installed and enabled, no orphans ({{ timer_status.checked_at }}).
+</div>
+{% endif %}
+
 <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
   <div class="stat-card anim-rise" style="animation-delay: 0ms">
     <div class="w-9 h-9 rounded-lg flex items-center justify-center shrink-0 {{ 'bg-red-50 dark:bg-red-950 text-red-600 dark:text-red-400' if crl.is_critical else 'bg-green-50 dark:bg-green-950 text-green-600 dark:text-green-400' }}">

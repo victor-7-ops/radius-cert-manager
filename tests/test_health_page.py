@@ -257,3 +257,96 @@ def test_root_ca_is_test_defaults_true(app_settings):
     """U1: the test-root gate defaults on -- it's an operational fact
     someone flips off the day the real rotation ships, never auto-detected."""
     assert app_settings.root_ca_is_test is True
+
+
+def test_health_page_timer_audit_missing_shows_warning(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    super_admin = _seed_admin(app_settings, "health-timer-missing-super", db.AdminRole.super_admin)
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    login_as(client, app_settings, super_admin)
+
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert "Timer install audit has never run" in resp.text
+
+
+def test_health_page_timer_audit_clean(app_settings, throwaway_pki, monkeypatch):
+    import datetime
+    import json
+
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    super_admin = _seed_admin(app_settings, "health-timer-clean-super", db.AdminRole.super_admin)
+
+    data_dir = app_settings.pki_path.parent
+    (data_dir / "timer_audit.json").write_text(json.dumps({
+        "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "expected_not_installed": [],
+        "orphans": [],
+        "not_enabled_or_failing": [],
+    }))
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    login_as(client, app_settings, super_admin)
+
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert "Timer install audit clean" in resp.text
+
+
+def test_health_page_timer_audit_shows_all_three_drift_categories(app_settings, throwaway_pki, monkeypatch):
+    import datetime
+    import json
+
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    super_admin = _seed_admin(app_settings, "health-timer-drift-super", db.AdminRole.super_admin)
+
+    data_dir = app_settings.pki_path.parent
+    (data_dir / "timer_audit.json").write_text(json.dumps({
+        "checked_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "expected_not_installed": ["certmanager-backup"],
+        "orphans": ["certmanager-old-removed-job"],
+        "not_enabled_or_failing": ["certmanager-crl"],
+    }))
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    login_as(client, app_settings, super_admin)
+
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert "Timer unit drift detected" in resp.text
+    assert "certmanager-backup" in resp.text
+    assert "certmanager-old-removed-job" in resp.text
+    assert "certmanager-crl" in resp.text
+
+
+def test_health_page_timer_audit_stale(app_settings, throwaway_pki, monkeypatch):
+    import datetime
+    import json
+
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    super_admin = _seed_admin(app_settings, "health-timer-stale-super", db.AdminRole.super_admin)
+
+    data_dir = app_settings.pki_path.parent
+    old = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=5)
+    (data_dir / "timer_audit.json").write_text(json.dumps({
+        "checked_at": old.isoformat(),
+        "expected_not_installed": [],
+        "orphans": [],
+        "not_enabled_or_failing": [],
+    }))
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    login_as(client, app_settings, super_admin)
+
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    assert "Timer install audit is stale" in resp.text

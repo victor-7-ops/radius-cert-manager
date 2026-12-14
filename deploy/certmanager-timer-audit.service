@@ -1,0 +1,14 @@
+# Round 14 G: runs ON THE HOST (not via `docker exec` like the other
+# certmanager-*.service units) -- it needs systemctl and this repo's own
+# deploy/ checkout, neither of which the container has. Plain python3,
+# stdlib only, no venv required.
+[Unit]
+Description=Compares deploy/*.timer against what's installed on this host
+
+[Service]
+Type=oneshot
+WorkingDirectory=/srv/apps/certmanager
+ExecStart=/usr/bin/python3 /srv/apps/certmanager/scripts/check_timer_units.py
+
+[Install]
+WantedBy=multi-user.target
