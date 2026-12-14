@@ -2,8 +2,10 @@
 against what's actually installed and enabled on the host's systemd. Runs
 ON THE HOST directly (not via `docker exec` like the other scheduled jobs)
 -- the container has no access to the host's systemd or git checkout.
-Writes its result to the bind-mounted data dir so the containerized app
-can read it on the health page without needing systemd access itself.
+Writes its result to the HOST path that's bind-mounted into the container
+at /data (docker-compose.yml: /srv/data/certmanager:/data) -- this script
+itself runs outside the container, so it must use the host-side path, not
+the container's /data.
 
 Nothing compared repo to host before this: that's exactly how 5 of 11
 timers went uninstalled and 2 orphans existed unnoticed until a backup had
@@ -13,12 +15,13 @@ from __future__ import annotations
 
 import datetime
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 
 REPO_DEPLOY_DIR = Path(__file__).resolve().parent.parent / "deploy"
-DATA_DIR = Path("/data")
+DATA_DIR = Path(os.environ.get("CERTMANAGER_HOST_DATA_DIR", "/srv/data/certmanager"))
 RESULT_PATH = DATA_DIR / "timer_audit.json"
 
 # Timers this app owns -- used to decide what counts as an "orphan" rather
