@@ -29,8 +29,8 @@ class ReleaseFile:
 FILE_MAP: tuple[ReleaseFile, ...] = (
     ReleaseFile("deploy/agent/site-agent.service", "/etc/systemd/system/site-agent.service", "site-agent.timer"),
     ReleaseFile("deploy/agent/site-agent.timer", "/etc/systemd/system/site-agent.timer", "site-agent.timer"),
-    ReleaseFile("deploy/backup-restore-check.service", "/etc/systemd/system/backup-restore-check.service", "backup-restore-check.timer"),
-    ReleaseFile("deploy/backup-restore-check.timer", "/etc/systemd/system/backup-restore-check.timer", "backup-restore-check.timer"),
+    ReleaseFile("deploy/radius/backup-restore-check.service", "/etc/systemd/system/backup-restore-check.service", "backup-restore-check.timer"),
+    ReleaseFile("deploy/radius/backup-restore-check.timer", "/etc/systemd/system/backup-restore-check.timer", "backup-restore-check.timer"),
     ReleaseFile("deploy/radius/authorize_policy.py", "/opt/certmanager-agent/authorize_policy.py", ""),
     ReleaseFile("deploy/release-drift-check.service", "/etc/systemd/system/release-drift-check.service", "release-drift-check.timer"),
     ReleaseFile("deploy/release-drift-check.timer", "/etc/systemd/system/release-drift-check.timer", "release-drift-check.timer"),
