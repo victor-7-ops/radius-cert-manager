@@ -4,6 +4,7 @@ renewal end to end, cross-site isolation, and that agent routes reject
 the admin session cookie."""
 
 import datetime
+import json
 import uuid
 
 from cryptography import x509
@@ -141,13 +142,14 @@ def test_checkin_forwards_restore_check_result_to_job_health(tmp_path, monkeypat
     body, session = _create_site_via_api(client, app_settings)
     token = body["token"]
 
+    checked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
     resp = client.post(
         "/api/site/checkin",
         json={
             "agent_version": "1.0.0",
             "freeradius_ok": True,
             "crl_sha256": None,
-            "restore_check_result": {"success": True, "checked_at": "2026-12-11T01:00:00+00:00"},
+            "restore_check_result": {"success": True, "checked_at": checked_at},
         },
         headers={"Authorization": f"Bearer {token}"},
     )
@@ -180,6 +182,61 @@ def test_checkin_ignores_malformed_restore_check_result(tmp_path, monkeypatch, t
     row = verify_session.get(db.ScheduledJobRun, "restore_check")
     assert row is not None  # malformed checked_at falls back to now(), still recorded
     assert row.last_success is True
+
+
+def test_checkin_forwards_release_info_and_drift_result(tmp_path, monkeypatch, throwaway_pki):
+    """Round 15 B1/B3: site_agent.py forwards scripts/release_deploy.py's
+    and scripts/check_release_drift.py's last results the same way it
+    forwards restore_check_result -- this is where that lands on site."""
+    app, client, app_settings = _make_app(tmp_path, monkeypatch, throwaway_pki)
+    body, session = _create_site_via_api(client, app_settings)
+    token = body["token"]
+
+    resp = client.post(
+        "/api/site/checkin",
+        json={
+            "agent_version": "1.0.0", "freeradius_ok": True, "crl_sha256": None,
+            "release_info": {
+                "tag": "v2026.12.1", "commit": "abc123",
+                "deployed_at": "2026-12-14T01:00:00+00:00",
+            },
+            "release_drift_result": {
+                "clean": False, "drifted_files": ["a.service"],
+                "checked_at": "2026-12-14T02:00:00+00:00",
+            },
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200, resp.text
+
+    engine = db.make_engine(str(app_settings.db_path))
+    verify_session = db.make_session_factory(engine)()
+    site = verify_session.get(db.Site, body["id"])
+    assert site.release_tag == "v2026.12.1"
+    assert site.release_commit == "abc123"
+    assert site.release_drift_clean is False
+    assert json.loads(site.release_drift_files) == ["a.service"]
+
+
+def test_checkin_ignores_release_info_without_tag(tmp_path, monkeypatch, throwaway_pki):
+    app, client, app_settings = _make_app(tmp_path, monkeypatch, throwaway_pki)
+    body, session = _create_site_via_api(client, app_settings)
+    token = body["token"]
+
+    resp = client.post(
+        "/api/site/checkin",
+        json={
+            "agent_version": "1.0.0", "freeradius_ok": True, "crl_sha256": None,
+            "release_info": {"commit": "abc123"},
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert resp.status_code == 200, resp.text
+
+    engine = db.make_engine(str(app_settings.db_path))
+    verify_session = db.make_session_factory(engine)()
+    site = verify_session.get(db.Site, body["id"])
+    assert site.release_tag is None
 
 
 def test_checkin_flags_renewal_due_when_site_has_no_server_cert_yet(tmp_path, monkeypatch, throwaway_pki):

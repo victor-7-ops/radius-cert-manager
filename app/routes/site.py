@@ -132,6 +132,27 @@ def get_router(deps) -> APIRouter:
                 now=checked_at,
             )
 
+        # Round 15 B1/B3: same forwarding bridge as restore_check_result
+        # above -- scripts/release_deploy.py and scripts/check_release_drift.py
+        # run on this site's own box and can't reach this DB directly.
+        release_info = payload.get("release_info")
+        if isinstance(release_info, dict) and release_info.get("tag"):
+            site.release_tag = release_info.get("tag")
+            site.release_commit = release_info.get("commit")
+            try:
+                site.release_deployed_at = datetime.datetime.fromisoformat(release_info["deployed_at"])
+            except (KeyError, ValueError, TypeError):
+                pass
+
+        drift_result = payload.get("release_drift_result")
+        if isinstance(drift_result, dict) and "clean" in drift_result:
+            site.release_drift_clean = bool(drift_result["clean"])
+            site.release_drift_files = json.dumps(drift_result.get("drifted_files", []))
+            try:
+                site.release_drift_checked_at = datetime.datetime.fromisoformat(drift_result["checked_at"])
+            except (KeyError, ValueError, TypeError):
+                pass
+
         session.commit()
 
         return {

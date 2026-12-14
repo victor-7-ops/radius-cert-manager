@@ -111,6 +111,14 @@ class Config:
         self.restore_check_result_path = Path(
             os.environ.get("RESTORE_CHECK_RESULT_PATH", "/var/lib/certmanager-agent/restore_check_result.json")
         )
+        # Round 15 B1/B3: same bridge as restore_check_result_path above,
+        # for scripts/release_deploy.py and scripts/check_release_drift.py.
+        self.release_info_path = Path(
+            os.environ.get("RELEASE_INFO_PATH", "/var/lib/certmanager-agent/release_info.json")
+        )
+        self.release_drift_result_path = Path(
+            os.environ.get("RELEASE_DRIFT_RESULT_PATH", "/var/lib/certmanager-agent/release_drift_result.json")
+        )
         self.hub_ca_bundle = _require_ca_bundle()
         self.policy_public_key_file = _require_file_env("POLICY_PUBLIC_KEY_FILE")
         # Where this script itself (and the app/ it imports) actually lives
@@ -613,6 +621,22 @@ def _read_restore_check_result(cfg: Config) -> dict | None:
         return None
 
 
+def _read_json_result(path: Path, required_keys: tuple[str, ...]) -> dict | None:
+    """Shared best-effort read for release_info.json / release_drift_result.json
+    -- same contract as _read_restore_check_result: a missing or unreadable
+    file just means nothing to forward this pass, never a check-in failure."""
+    try:
+        if not path.exists():
+            return None
+        data = json.loads(path.read_text())
+        if not all(k in data for k in required_keys):
+            return None
+        return data
+    except Exception:
+        logger.exception(f"could not read {path} -- skipping this pass")
+        return None
+
+
 def run_once(cfg: Config) -> int:
     cfg.state_dir.mkdir(parents=True, exist_ok=True)
     session = requests.Session()
@@ -631,6 +655,8 @@ def run_once(cfg: Config) -> int:
     server_cert_serial = _server_cert_serial(server_cert_path) if server_cert_path.exists() else None
     freeradius_ok = _freeradius_is_active(cfg.freeradius_service)
     restore_check_result = _read_restore_check_result(cfg)
+    release_info = _read_json_result(cfg.release_info_path, ("tag", "commit", "deployed_at"))
+    release_drift_result = _read_json_result(cfg.release_drift_result_path, ("clean", "checked_at"))
 
     try:
         resp = _hub_request(
@@ -644,6 +670,8 @@ def run_once(cfg: Config) -> int:
                 "crl_sha256": reported_crl_sha256,
                 "server_cert_serial": server_cert_serial,
                 "restore_check_result": restore_check_result,
+                "release_info": release_info,
+                "release_drift_result": release_drift_result,
             },
             headers=headers,
             timeout=cfg.request_timeout,

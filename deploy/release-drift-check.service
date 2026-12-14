@@ -1,0 +1,8 @@
+[Unit]
+Description=Certmanager release drift check — compare installed files against the last deployed release (Round 15 B3)
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -m scripts.check_release_drift
+WorkingDirectory=/opt/certmanager-deploy

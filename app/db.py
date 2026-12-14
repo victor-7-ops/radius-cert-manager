@@ -594,6 +594,22 @@ class Site(Base):
     # getting it immediately after regeneration.
     crl_push_host: Mapped[str | None] = mapped_column(String, nullable=True)
 
+    # Round 15 B1/B3 (W2 pull-based deploy + drift detection): what
+    # scripts/release_deploy.py last installed on this box, and what
+    # scripts/check_release_drift.py most recently found. release_drift_files
+    # is a JSON-encoded list of repo paths, not a real list column -- this
+    # mirrors how other forwarded-result fields in this model are stored.
+    release_tag: Mapped[str | None] = mapped_column(String, nullable=True)
+    release_commit: Mapped[str | None] = mapped_column(String, nullable=True)
+    release_deployed_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    release_drift_clean: Mapped[bool | None] = mapped_column(nullable=True)
+    release_drift_files: Mapped[str | None] = mapped_column(String, nullable=True)
+    release_drift_checked_at: Mapped[datetime.datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
     # Synthetic auth canary (app/canary.py, handoff task O2). Mirrors the
     # server_cert_id FK pattern above -- canary_cert_id is None until an
     # admin runs scripts/issue_canary_cert.py for this site, at which
@@ -843,6 +859,14 @@ _SITE_COLUMN_MIGRATIONS = [
     ("revoked_canary_cert_id", "VARCHAR"),
     ("last_revoked_canary_ok", "BOOLEAN"),
     ("last_revoked_canary_checked_at", "DATETIME"),
+    # Round 15 B1/B3: release identity + drift, forwarded via checkin the
+    # same way restore_check_result and timer_audit are (app/routes/site.py).
+    ("release_tag", "VARCHAR"),
+    ("release_commit", "VARCHAR"),
+    ("release_deployed_at", "DATETIME"),
+    ("release_drift_clean", "BOOLEAN"),
+    ("release_drift_files", "VARCHAR"),
+    ("release_drift_checked_at", "DATETIME"),
 ]
 
 _AUDIT_LOG_COLUMN_MIGRATIONS = [

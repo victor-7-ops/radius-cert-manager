@@ -52,6 +52,8 @@ def _make_cfg(tmp_path):
     cfg.agent_install_dir = tmp_path / "agent-install"
     cfg.agent_install_dir.mkdir(parents=True, exist_ok=True)
     cfg.restore_check_result_path = tmp_path / "restore_check_result.json"
+    cfg.release_info_path = tmp_path / "release_info.json"
+    cfg.release_drift_result_path = tmp_path / "release_drift_result.json"
     cfg.site_extra_sans = []
     return cfg
 
@@ -74,6 +76,31 @@ def test_read_restore_check_result_returns_none_on_garbage(tmp_path):
     cfg = _make_cfg(tmp_path)
     cfg.restore_check_result_path.write_text("not json")
     assert site_agent._read_restore_check_result(cfg) is None
+
+
+def test_read_json_result_returns_none_when_file_absent(tmp_path):
+    cfg = _make_cfg(tmp_path)
+    assert site_agent._read_json_result(cfg.release_info_path, ("tag",)) is None
+
+
+def test_read_json_result_forwards_valid_file(tmp_path):
+    cfg = _make_cfg(tmp_path)
+    cfg.release_info_path.write_text(json.dumps({"tag": "v1", "commit": "abc"}))
+    assert site_agent._read_json_result(cfg.release_info_path, ("tag", "commit")) == {
+        "tag": "v1", "commit": "abc",
+    }
+
+
+def test_read_json_result_returns_none_when_required_key_missing(tmp_path):
+    cfg = _make_cfg(tmp_path)
+    cfg.release_info_path.write_text(json.dumps({"tag": "v1"}))
+    assert site_agent._read_json_result(cfg.release_info_path, ("tag", "commit")) is None
+
+
+def test_read_json_result_returns_none_on_garbage(tmp_path):
+    cfg = _make_cfg(tmp_path)
+    cfg.release_info_path.write_text("not json")
+    assert site_agent._read_json_result(cfg.release_info_path, ("tag",)) is None
 
 
 def test_install_with_safety_succeeds_and_writes_new_content(tmp_path, monkeypatch):

@@ -56,6 +56,8 @@ class SiteHealth:
     revoked_canary_ok: bool | None
     agent_version: str | None
     agent_behind: bool | None
+    release_tag: str | None
+    release_drift_clean: bool | None
     orphaned_role_bindings: int
     cross_tenant_mismatch_bindings: int
 
@@ -171,6 +173,8 @@ def evaluate_site(
         revoked_canary_ok=revoked_canary_ok,
         agent_version=site.agent_version,
         agent_behind=agent_behind,
+        release_tag=site.release_tag,
+        release_drift_clean=site.release_drift_clean,
         orphaned_role_bindings=orphan_counts["orphaned_role"],
         cross_tenant_mismatch_bindings=orphan_counts["cross_tenant_mismatch"],
     )
