@@ -1,33 +1,11 @@
-# NOT DEPLOYED on topline-server as of 2026-11-18 (confirmed: absent from
-# `systemctl list-units --all`). Also still points at the bare-metal venv
-# path (/opt/certmanager/.venv), not the dockerized `docker exec
-# certmanager ...` pattern certmanager-crl.service/fleet_watch.service
-# actually use on the live host — would need both fixes before install.
-# Per the file's own comment, every *_retention_days is unset by default
-# so this is a safe no-op even once installed; still, data retention is
-# not currently running anywhere.
 [Unit]
-Description=Certmanager data retention/minimisation (HANDOFF-COMPLIANCE.md §1)
-After=network-online.target
+Description=Certmanager data retention and minimisation
+After=docker.service
+Requires=docker.service
 
 [Service]
 Type=oneshot
-User=certmgr
-Group=certmgr
-WorkingDirectory=/opt/certmanager
-EnvironmentFile=/opt/certmanager/.env
-ExecStart=/opt/certmanager/.venv/bin/python scripts/retention.py
-
-# Single pass per run (triggered by retention.timer), not a daemon —
-# matches this repo's existing regenerate_crl_cron.py / fleet_watch.py
-# pattern. Every *_retention_days is unset by default (see .env.example),
-# so an unconfigured deployment runs this as a safe no-op.
-NoNewPrivileges=yes
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-ReadWritePaths=/opt/certmanager
-LimitCORE=0
+ExecStart=/usr/bin/docker exec certmanager python scripts/retention.py
 
 [Install]
 WantedBy=multi-user.target

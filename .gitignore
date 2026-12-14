@@ -18,3 +18,7 @@ HANDOFF-SUBSIDIARY-NETWORK-ROLES.md
 # allowed back in here.)
 *.md
 !CLAUDE.md
+employees.csv
+fr1_eap.txt
+fr2_eap.txt
+*.csv
