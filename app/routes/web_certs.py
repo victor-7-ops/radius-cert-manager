@@ -794,26 +794,38 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         cert = session.scalar(select(db.Certificate).where(db.Certificate.serial == serial))
         if cert is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
-        bundle = deps.take_pending_bundle(serial)
-        if bundle is None:
-            raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
 
         ua = (request.headers.get("user-agent") or "").lower()
         is_apple = any(tok in ua for tok in ("iphone", "ipad", "macintosh", "mac os x"))
         is_android = "android" in ua
         if is_android:
-            # Android has no equivalent of Apple's .mobileconfig -- no way
-            # to auto-provision an enterprise Wi-Fi network from a link.
-            # The Windows/Linux zip is useless here (no .cmd/.sh runner),
-            # so just the raw .p12: Android's own "Install a certificate"
-            # flow opens it directly, then Wi-Fi setup is manual (Settings
-            # > Wi-Fi > network > Advanced > EAP method: TLS > pick the
-            # imported cert).
-            return Response(
-                content=bundle.data,
-                media_type="application/x-pkcs12",
-                headers={"Content-Disposition": f'attachment; filename="{cert.cn}.p12"'},
+            # Android has no equivalent of Apple's .mobileconfig -- this
+            # renders the guided page (Round 13 F) instead of a bare .p12.
+            # PEEK only, never take_pending_bundle: the page's own ca.crt/
+            # cert.p12 links are what actually consume, so a reload here
+            # must not burn the one real delivery before the employee
+            # gets past step 1.
+            if not deps.peek_pending_bundle(serial):
+                raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+            page_token = auth.make_android_page_token(deps.secret_key, serial)
+            return templates.TemplateResponse(
+                request,
+                "android_install.html",
+                {
+                    "cert": cert,
+                    "serial": serial,
+                    "page_token": page_token,
+                    "ssids": _ssids_for_cert(session, cert),
+                    "server_name_suffix": deps.settings.server_name_suffix,
+                    "page_expires_minutes": auth.ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS // 60,
+                    "export_password": deps.peek_pending_password(serial) or "",
+                },
             )
+
+        bundle = deps.take_pending_bundle(serial)
+        if bundle is None:
+            raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+
         if is_apple:
             from app import mobileconfig
 

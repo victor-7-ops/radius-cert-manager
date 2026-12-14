@@ -766,10 +766,9 @@ def test_smart_install_serves_zip_on_windows_user_agent(app_settings, throwaway_
     assert any(n.endswith(".p12") for n in names)
 
 
-def test_smart_install_serves_plain_p12_on_android_user_agent(app_settings, throwaway_pki, monkeypatch):
-    """Android has no .mobileconfig equivalent and can't run the Windows/
-    Linux zip's installer scripts -- it should get the plain .p12, same
-    as the manual "Download .p12" button, not the zip."""
+def test_smart_install_serves_guided_page_on_android_user_agent(app_settings, throwaway_pki, monkeypatch):
+    """Round 13 F: Android gets the guided install page (HTML), not a bare
+    .p12 -- the page's own ca.crt/cert.p12 links do the actual delivery."""
     monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
     _write_throwaway_pki(app_settings, throwaway_pki)
     admin = _seed_admin(app_settings, "install-android-admin", db.AdminRole.admin)
@@ -789,7 +788,116 @@ def test_smart_install_serves_plain_p12_on_android_user_agent(app_settings, thro
         headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36"},
     )
     assert resp.status_code == 200
-    assert resp.headers["content-type"] == "application/x-pkcs12"
+    assert resp.headers["content-type"].startswith("text/html")
+    assert "install-android-device" in resp.text
+    assert "Corporate-WiFi" in resp.text
+    assert "install/android/cert.p12" in resp.text
+
+
+def test_smart_install_android_page_load_does_not_consume_bundle(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "install-android-peek-admin", db.AdminRole.admin)
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+    client.post("/certs/issue", data={"cn": "install-android-peek-device", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    cert = session.query(db.Certificate).filter_by(cn="install-android-peek-device").one()
+    qr_token = auth.make_bundle_qr_token(app_settings.secret_key, cert.serial)
+
+    anon_client = TestClient(app)
+    page_resp = anon_client.get(
+        f"/certs/{cert.serial}/install",
+        params={"token": qr_token},
+        headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36"},
+    )
+    assert page_resp.status_code == 200
+    page_token = auth.make_android_page_token(app_settings.secret_key, cert.serial)
+    p12_resp = anon_client.get(f"/certs/{cert.serial}/install/android/cert.p12", params={"token": page_token})
+    assert p12_resp.status_code == 200
+
+
+def test_smart_install_android_multi_ssid_renders_two_step3_blocks(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "install-android-multissid-admin", db.AdminRole.admin)
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    sub = session.query(db.Subsidiary).filter_by(code="topline").one()
+    site_a = db.Site(
+        name="Office A", radius_cn="site-a-multissid",
+        auth_token_hash=auth.hash_password("token-a"), wifi_ssid="OfficeA-WiFi", is_active=True,
+    )
+    site_b = db.Site(
+        name="Office B", radius_cn="site-b-multissid",
+        auth_token_hash=auth.hash_password("token-b"), wifi_ssid="OfficeB-WiFi", is_active=True,
+    )
+    session.add_all([site_a, site_b])
+    session.commit()
+    session.add_all([
+        db.SiteSubsidiary(site_id=site_a.id, subsidiary_id=sub.id, is_active=True),
+        db.SiteSubsidiary(site_id=site_b.id, subsidiary_id=sub.id, is_active=True),
+    ])
+    session.commit()
+
+    device_id = create_test_device(app_settings)
+    device = session.get(db.Device, device_id)
+    device.subsidiary_id = sub.id
+    session.commit()
+
+    client.post("/certs/issue", data={"cn": "install-android-multissid-device", "request_id": str(uuid.uuid4()), "device_id": device_id})
+    cert = session.query(db.Certificate).filter_by(cn="install-android-multissid-device").one()
+    token = auth.make_bundle_qr_token(app_settings.secret_key, cert.serial)
+
+    anon_client = TestClient(app)
+    resp = anon_client.get(
+        f"/certs/{cert.serial}/install",
+        params={"token": token},
+        headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36"},
+    )
+    assert resp.status_code == 200
+    assert resp.text.count("Step 3") == 2
+    assert "OfficeA-WiFi" in resp.text
+    assert "OfficeB-WiFi" in resp.text
+
+
+def test_android_page_copy_button_copies_exact_password(app_settings, throwaway_pki, monkeypatch):
+    """The copy button's JS argument must be the exact export password, no
+    inserted formatting/escaping characters."""
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "install-android-pwcopy-admin", db.AdminRole.admin)
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+    client.post("/certs/issue", data={"cn": "install-android-pwcopy-device", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    cert = session.query(db.Certificate).filter_by(cn="install-android-pwcopy-device").one()
+    token = auth.make_bundle_qr_token(app_settings.secret_key, cert.serial)
+
+    anon_client = TestClient(app)
+    delivery_resp = client.get(f"/certs/{cert.serial}/delivery")
+    import re
+
+    delivery_match = re.search(r'id="export-password"[^>]*>([^<]+)<', delivery_resp.text)
+    assert delivery_match is not None
+    expected_password = delivery_match.group(1)
+
+    resp = anon_client.get(
+        f"/certs/{cert.serial}/install",
+        params={"token": token},
+        headers={"User-Agent": "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36"},
+    )
+    assert resp.status_code == 200
+    page_match = re.search(r'id="pw"[^>]*value="([^"]+)"', resp.text)
+    assert page_match is not None
+    assert page_match.group(1) == expected_password
 
 
 def test_issue_warns_on_duplicate_mac_and_can_be_overridden(app_settings, throwaway_pki, monkeypatch):

@@ -1,30 +1,159 @@
-{% extends "base.html" %}
-{% block title %}Android setup — Certificate Manager{% endblock %}
-{% block content %}
-<div class="max-w-lg mx-auto">
-  <h1 class="text-2xl font-semibold text-slate-900 dark:text-slate-100 tracking-tight font-mono">{{ cert.cn }}</h1>
-  <p class="text-sm text-slate-500 dark:text-slate-400 mb-6">
-    Page expires in {{ page_expires_minutes }} minutes.
-  </p>
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Connect to Wi-Fi — {{ cert.cn }}</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --fg: #0f172a; --muted: #64748b; --card: #f8fafc;
+    --border: #e2e8f0; --warn-bg: #fef3c7; --warn-fg: #92400e;
+    --accent: #2563eb; --accent-fg: #ffffff; --mono: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1220; --fg: #e5e7eb; --muted: #94a3b8; --card: #111827;
+      --border: #1f2937; --warn-bg: #3f2d05; --warn-fg: #fcd34d;
+      --accent: #3b82f6; --accent-fg: #ffffff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 16px; max-width: 480px; margin-inline: auto;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 0 0 10px; }
+  .muted { color: var(--muted); font-size: 15px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px; margin: 16px 0;
+  }
+  .warn {
+    background: var(--warn-bg); color: var(--warn-fg);
+    border-radius: 12px; padding: 14px 16px; margin: 0 0 16px;
+    font-weight: 600; font-size: 15px;
+  }
+  .btn {
+    display: block; width: 100%; text-align: center; text-decoration: none;
+    padding: 14px; border-radius: 10px; font-weight: 600; font-size: 17px;
+    min-height: 48px; margin: 10px 0; border: none; cursor: pointer;
+  }
+  .btn-primary { background: var(--accent); color: var(--accent-fg); }
+  table { width: 100%; border-collapse: collapse; margin: 10px 0; }
+  td { padding: 8px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
+  td:first-child { color: var(--muted); width: 40%; padding-right: 10px; }
+  .copyrow { display: flex; align-items: center; gap: 8px; }
+  code, .mono { font-family: var(--mono); font-size: 15px; word-break: break-all; }
+  .copy-btn {
+    flex-shrink: 0; min-width: 48px; min-height: 36px; padding: 6px 10px;
+    border-radius: 8px; border: 1px solid var(--border); background: var(--bg);
+    color: var(--fg); font-size: 13px; cursor: pointer;
+  }
+  .warn-text { color: #b91c1c; font-weight: 600; }
+  @media (prefers-color-scheme: dark) { .warn-text { color: #fca5a5; } }
+  input[readonly] {
+    font-family: var(--mono); font-size: 16px; width: 100%; padding: 10px;
+    border-radius: 8px; border: 1px solid var(--border); background: var(--bg);
+    color: var(--fg); user-select: all;
+  }
+</style>
+</head>
+<body>
 
-  <!--
-    Round 13 F placeholder -- the real page is built from
-    android-install-page-mockup.html (repo root, local-only) once the two
-    handset tests (p12-embedded-CA, WIFI: QR) report back. Keeping this
-    minimal until then so E's routes/tokens are testable without
-    prejudging F's layout.
-  -->
-  <div class="card p-6 space-y-4 anim-rise">
-    <a href="/certs/{{ serial }}/install/android/ca.crt?token={{ page_token }}" class="btn-secondary block text-center">
-      Step 1: Install CA certificate
-    </a>
-    <a href="/certs/{{ serial }}/install/android/cert.p12?token={{ page_token }}" class="btn-primary block text-center">
-      Step 2: Install your certificate
-    </a>
-    <div>
-      <div class="text-sm font-medium text-slate-700 dark:text-slate-200 mb-1.5">Domain (for manual Wi-Fi setup)</div>
-      <code class="font-mono text-sm">{{ server_name_suffix }}</code>
-    </div>
+<div class="warn">
+  Opened this from Messenger, Viber, or another chat app? Downloads silently
+  fail there. Tap the menu (&#8942;) and choose "Open in Chrome" first.
+</div>
+
+<h1>{{ cert.cn }}</h1>
+<p class="muted">Keep this page open until you're connected — you'll come back to it a few times. Link expires in {{ page_expires_minutes }} minutes.</p>
+
+<!-- ponytail: step 1 (CA install) is only needed if Android doesn't
+     already pull the CA from the p12's bundled chain. Remove this block
+     if that handset test comes back positive -- everything else on the
+     page still works unchanged. -->
+<div class="card">
+  <h2>Step 1 — Install the network certificate</h2>
+  <a class="btn btn-primary" href="/certs/{{ serial }}/install/android/ca.crt?token={{ page_token }}">Download certificate</a>
+  <p class="muted">
+    Then: Settings &rarr; Security &rarr; Encryption &amp; credentials &rarr; Install a certificate &rarr; Wi-Fi certificate.
+    Name it <strong>Topline Network</strong>.
+  </p>
+  <p class="muted">
+    Menu names differ by phone. If only "CA certificate" is offered, use that —
+    the "network may be monitored" warning that follows is expected and the
+    certificate must stay installed to connect.
+  </p>
+</div>
+
+<div class="card">
+  <h2>Step 2 — Install your certificate</h2>
+  <a class="btn btn-primary" href="/certs/{{ serial }}/install/android/cert.p12?token={{ page_token }}">Download your certificate</a>
+  <p class="muted">Same menu as step 1, choose "User certificate" instead. Name it <strong>Topline Me</strong>. You'll be asked for this password:</p>
+  <div class="copyrow">
+    <input id="pw" type="text" readonly value="{{ export_password }}">
+    <button class="copy-btn" type="button" onclick="copyField('pw', this)">Copy</button>
   </div>
 </div>
-{% endblock %}
+
+{% for ssid in ssids %}
+<div class="card">
+  <h2>Step 3 — Add the network{% if ssids|length > 1 %} ({{ ssid }}){% endif %}</h2>
+  {% if ssids|length > 1 %}<p class="muted">You have more than one office network to add. Repeat this step for each.</p>{% endif %}
+  <table>
+    <tr><td>Network name</td><td class="mono">{{ ssid }}</td></tr>
+    <tr><td>Security</td><td>WPA2/WPA3-Enterprise</td></tr>
+    <tr><td>EAP method</td><td>TLS</td></tr>
+    <tr><td>CA certificate</td><td>Topline Network</td></tr>
+    <tr>
+      <td>Domain</td>
+      <td>
+        <div class="copyrow"><code>{{ server_name_suffix }}</code>
+          <button class="copy-btn" type="button" onclick="copyText('{{ server_name_suffix }}', this)">Copy</button>
+        </div>
+        <div class="warn-text">Never choose "Do not validate"</div>
+      </td>
+    </tr>
+    <tr><td>User certificate</td><td>Topline Me</td></tr>
+    <tr>
+      <td>Identity</td>
+      <td>
+        <div class="copyrow"><code>{{ cert.cn }}</code>
+          <button class="copy-btn" type="button" onclick="copyText('{{ cert.cn }}', this)">Copy</button>
+        </div>
+      </td>
+    </tr>
+  </table>
+</div>
+{% endfor %}
+
+<script>
+function fallbackSelect(el) {
+  el.focus();
+  el.select();
+  el.setSelectionRange(0, 99999);
+}
+function copyField(id, btn) {
+  var el = document.getElementById(id);
+  copyText(el.value, btn, el);
+}
+function copyText(text, btn, el) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(text).then(function () {
+      var original = btn.textContent;
+      btn.textContent = "Copied";
+      setTimeout(function () { btn.textContent = original; }, 1500);
+    }, function () {
+      if (el) fallbackSelect(el);
+    });
+  } else if (el) {
+    fallbackSelect(el);
+  }
+}
+</script>
+
+</body>
+</html>
