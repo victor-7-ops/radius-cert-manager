@@ -533,6 +533,12 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
 
         can_manage = admin.role in (db.AdminRole.super_admin, db.AdminRole.subsidiary_super_admin)
 
+        latest_enrollment_token = session.scalar(
+            select(db.EnrollmentToken)
+            .where(db.EnrollmentToken.employee_id == emp.id)
+            .order_by(db.EnrollmentToken.created_at.desc())
+        ) if emp else None
+
         return templates.TemplateResponse(
             request,
             "device_detail.html",
@@ -541,6 +547,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
                 "can_manage": can_manage,
                 "device": dev,
                 "employee": emp,
+                "latest_enrollment_token": latest_enrollment_token,
                 "subsidiary": sub,
                 "department": dept,
                 "network_role": role,

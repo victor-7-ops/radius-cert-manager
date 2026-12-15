@@ -1208,3 +1208,32 @@ def test_delivery_page_omits_send_email_button_when_no_email(app_settings, throw
     resp = client.get(f"/certs/{cert.serial}/delivery")
     assert resp.status_code == 200
     assert "enroll-resend" not in resp.text
+
+
+def test_device_detail_shows_enrollment_status(app_settings, throwaway_pki):
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "device-enroll-admin", db.AdminRole.super_admin)
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+
+    device_id = create_test_device(app_settings, employee_name="Enroll Status Target")
+    engine = db.make_engine(str(app_settings.db_path))
+    session = db.make_session_factory(engine)()
+    dev = session.get(db.Device, device_id)
+    emp = session.get(db.Employee, dev.employee_id)
+    emp.email = "enroll-status@topline.ph"
+    session.commit()
+
+    resp_no_token = client.get(f"/devices/{device_id}")
+    assert resp_no_token.status_code == 200
+    assert "No enrollment link ever sent" in resp_no_token.text
+
+    token = db.reissue_enrollment_token(session, emp.id, "0")
+    row = db.find_enrollment_token(session, token)
+    row.sent_at = db._now()
+    session.commit()
+
+    resp_sent = client.get(f"/devices/{device_id}")
+    assert "Sent, not opened" in resp_sent.text
+    assert "enroll-status@topline.ph" in resp_sent.text
