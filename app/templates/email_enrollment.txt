@@ -8,12 +8,15 @@ staff Wi-Fi network without a password:
 
 {{ enroll_url }}
 
-This link is single-use and expires on {{ expires_at }}. If you've already
-used it, this is a second copy and you can ignore it -- your device is
-already set up. If it's expired, ask {{ sender_team }} to resend it.
+This link is single-use and expires on {{ expires_at }}.
+
+- Already used it? This is a second copy -- ignore it, your device is set up.
+- Link expired? Ask {{ sender_team }} to resend it.
 {% if verification_contact %}
-If you weren't expecting this message, verify it with {{ verification_contact }}
-before clicking anything.
+Didn't expect this message? Verify it with {{ verification_contact }} before
+clicking anything.
 {% endif %}
 {{ sender_team }} will never ask you for your password by email. If a
 message asks you to type it in, that message is not from us.
+
+-- {{ sender_team }}

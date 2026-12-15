@@ -67,10 +67,10 @@ def test_rendered_body_has_no_device_or_subsidiary_data(tmp_path):
 def test_rendered_body_omits_contact_line_when_unset(tmp_path):
     settings = _settings(tmp_path)  # smtp_verification_contact unset
     body = mailer.render_enrollment_email(settings, "Juan Dela Cruz", URL, EXPIRES)
-    assert "verify it with" not in body
+    assert "Verify it with" not in body
 
 
 def test_rendered_body_includes_contact_line_when_set(tmp_path):
     settings = _settings(tmp_path, smtp_verification_contact="helpdesk@topline.ph")
     body = mailer.render_enrollment_email(settings, "Juan Dela Cruz", URL, EXPIRES)
-    assert "verify it with helpdesk@topline.ph" in body
+    assert "Verify it with helpdesk@topline.ph" in body
