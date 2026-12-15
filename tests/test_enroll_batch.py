@@ -32,7 +32,7 @@ def _seed_admin(app_settings, username):
 def test_batch_skips_employees_with_no_email_or_no_active_cert(app_settings, throwaway_pki, monkeypatch):
     _write_throwaway_pki(app_settings, throwaway_pki)
     monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
-    monkeypatch.setattr(mailer, "send_enrollment_email", lambda settings, to, url: True)
+    monkeypatch.setattr(mailer, "send_enrollment_email", lambda settings, to, name, url, expires_at: True)
     admin = _seed_admin(app_settings, "batch-admin-1")
     app = create_app(app_settings)
     client = TestClient(app)
@@ -70,7 +70,7 @@ def test_batch_skips_employees_with_no_email_or_no_active_cert(app_settings, thr
 def test_resend_issues_new_token_and_invalidates_previous(app_settings, throwaway_pki, monkeypatch):
     _write_throwaway_pki(app_settings, throwaway_pki)
     monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
-    monkeypatch.setattr(mailer, "send_enrollment_email", lambda settings, to, url: True)
+    monkeypatch.setattr(mailer, "send_enrollment_email", lambda settings, to, name, url, expires_at: True)
     admin = _seed_admin(app_settings, "resend-admin-1")
     app = create_app(app_settings)
     client = TestClient(app)

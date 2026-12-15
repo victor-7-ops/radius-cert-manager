@@ -1,25 +1,68 @@
-"""Outbound SMTP for W3 self-service enrollment (Round 16). One channel,
+"""Outbound SMTP for W3 self-service enrollment (Round 16/17). One channel,
 same opt-in shape as app.main._alert's webhook: smtp_host unset means
 send_enrollment_email is a no-op that returns False, never a hard
 dependency on a relay existing (deploy/W3-SELF-SERVICE-ENROLLMENT-DESIGN.md).
 
-Body is deliberately minimal -- a link and nothing else. No certificate
-details, no device identifiers: the message itself must not become a
-second thing worth phishing for.
+Round 17: the body used to be a three-line inline string with a bare link
+and no sender -- exactly credential-phishing-shaped. It now lives in
+templates/email_enrollment.txt (plain text only -- an HTML button is MORE
+phishing-shaped, not less) and must read as legitimate: named sender,
+why the recipient is getting it, what the link actually does, a real
+expiry, single-use, who to verify with, and an explicit "we will never
+ask for your password" line, because this message is itself training
+people what legitimate looks like.
+
+Still deliberately minimal on the OTHER axis -- no device identifiers, no
+serial numbers, no subsidiary. The recipient's own name is enough to show
+it's for them; everything else is data that doesn't need to be in a
+mailbox.
 """
 
 from __future__ import annotations
 
+import datetime
 import logging
 import smtplib
 from email.message import EmailMessage
+from pathlib import Path
+
+from jinja2 import Environment, FileSystemLoader
 
 from app.config import Settings
 
 logger = logging.getLogger("certmanager")
 
+_TEMPLATES_DIR = Path(__file__).resolve().parent / "templates"
+_env = Environment(
+    loader=FileSystemLoader(str(_TEMPLATES_DIR)), autoescape=False,
+    trim_blocks=True, lstrip_blocks=True,
+)
 
-def send_enrollment_email(settings: Settings, to_address: str, enroll_url: str) -> bool:
+
+def _format_expiry(dt: datetime.datetime) -> str:
+    # Avoid %-d/%-I strftime flags -- glibc-only, not portable to Windows.
+    hour12 = dt.hour % 12 or 12
+    ampm = "AM" if dt.hour < 12 else "PM"
+    tz = f" {dt.tzname()}" if dt.tzinfo else ""
+    return f"{dt:%A, %B} {dt.day}, {dt.year} at {hour12}:{dt.minute:02d} {ampm}{tz}"
+
+
+def render_enrollment_email(
+    settings: Settings, display_name: str, enroll_url: str, expires_at: datetime.datetime,
+) -> str:
+    template = _env.get_template("email_enrollment.txt")
+    return template.render(
+        display_name=display_name,
+        sender_team=settings.smtp_sender_team,
+        enroll_url=enroll_url,
+        expires_at=_format_expiry(expires_at),
+        verification_contact=settings.smtp_verification_contact,
+    )
+
+
+def send_enrollment_email(
+    settings: Settings, to_address: str, display_name: str, enroll_url: str, expires_at: datetime.datetime,
+) -> bool:
     """Returns True if a send was attempted and didn't raise, False if
     SMTP isn't configured. Never raises -- a failed send is logged and
     reported to the caller as False, same as a webhook delivery failure."""
@@ -27,14 +70,10 @@ def send_enrollment_email(settings: Settings, to_address: str, enroll_url: str) 
         return False
 
     message = EmailMessage()
-    message["Subject"] = "Set up your Topline network access"
+    message["Subject"] = settings.smtp_subject
     message["From"] = settings.smtp_from
     message["To"] = to_address
-    message.set_content(
-        "Use this link to set up your device for the Topline network:\n\n"
-        f"{enroll_url}\n\n"
-        "This link is single-use and expires in 7 days."
-    )
+    message.set_content(render_enrollment_email(settings, display_name, enroll_url, expires_at))
 
     try:
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:

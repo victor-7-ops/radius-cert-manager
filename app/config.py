@@ -99,6 +99,13 @@ class Settings(BaseSettings):
     smtp_from: str | None = None
     smtp_use_tls: bool = True
 
+    # Round 17: the enrolment email's content, not just its transport.
+    # smtp_verification_contact unset means that line is omitted, not
+    # rendered empty.
+    smtp_subject: str = "Set up your Topline network access"
+    smtp_sender_team: str = "Topline IT"
+    smtp_verification_contact: str | None = None
+
     liveness_token: str | None = None
     # If set, GET /api/live/{liveness_token} returns 200 with no auth —
     # for an external check (CloudWatch Synthetics, healthchecks.io) that

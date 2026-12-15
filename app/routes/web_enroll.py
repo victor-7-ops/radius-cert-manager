@@ -82,7 +82,8 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             db.revoke_active_enrollment_tokens_for_employee(session, emp_id)
             token = db.create_enrollment_token(session, emp_id, cert.serial)
             enroll_url = f"{base}/enroll/{token}"
-            if mailer.send_enrollment_email(deps.settings, emp.email, enroll_url):
+            expires_at = db._now() + db.datetime.timedelta(days=db.ENROLLMENT_TOKEN_EXPIRES_DAYS)
+            if mailer.send_enrollment_email(deps.settings, emp.email, emp.display_name, enroll_url, expires_at):
                 row = session.scalar(
                     select(db.EnrollmentToken)
                     .where(db.EnrollmentToken.employee_id == emp_id, db.EnrollmentToken.consumed_at.is_(None))
@@ -115,7 +116,8 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         db.revoke_active_enrollment_tokens_for_employee(session, employee_id)
         token = db.create_enrollment_token(session, employee_id, cert.serial)
         base = str(request.base_url).rstrip("/")
-        sent = mailer.send_enrollment_email(deps.settings, emp.email, f"{base}/enroll/{token}")
+        expires_at = db._now() + db.datetime.timedelta(days=db.ENROLLMENT_TOKEN_EXPIRES_DAYS)
+        sent = mailer.send_enrollment_email(deps.settings, emp.email, emp.display_name, f"{base}/enroll/{token}", expires_at)
         if sent:
             row = session.scalar(
                 select(db.EnrollmentToken)
