@@ -15,6 +15,7 @@ from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app import bulk_network_service as bns
 from app import db, mailer
 from app.routes import web_helpers as h
 
@@ -98,6 +99,23 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
 
         db.audit(session, actor=admin.username, action="enrollment.batch_sent", target="employees", detail=f"sent={sent} skipped={skipped}")
         return RedirectResponse(h.flash("/employees", f"Enrollment links: {sent} sent, {skipped} skipped.", "success"), status_code=303)
+
+    @router.post("/people/{employee_id}/email")
+    def set_employee_email(
+        employee_id: str, email: str = Form(...),
+        admin: db.Admin = Depends(deps.require_write),
+    ):
+        session = deps.get_db_session()
+        emp = session.get(db.Employee, employee_id)
+        if emp is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "employee not found")
+        cleaned = email.strip()
+        if not bns._EMAIL_RE.match(cleaned):
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "doesn't look like an email address")
+        emp.email = cleaned
+        session.commit()
+        db.audit(session, actor=admin.username, action="employee.email_set", target=employee_id, detail=emp.email)
+        return RedirectResponse(h.flash(f"/people/{employee_id}", "Email saved.", "success"), status_code=303)
 
     @router.post("/people/{employee_id}/enroll-resend", dependencies=[Depends(deps.require_write)])
     def enroll_resend(request: Request, employee_id: str, admin: db.Admin = Depends(deps.require_write)):

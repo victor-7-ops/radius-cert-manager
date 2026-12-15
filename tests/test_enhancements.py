@@ -1166,3 +1166,45 @@ def test_smart_install_apple_and_zip_unaffected_by_android_page(app_settings, th
     )
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "application/x-apple-as-config"
+
+
+def test_delivery_page_shows_send_email_button_when_employee_has_email(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "delivery-email-admin", db.AdminRole.admin)
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+
+    device_id = create_test_device(app_settings, employee_name="delivery-email-target")
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    device = session.get(db.Device, device_id)
+    emp = session.get(db.Employee, device.employee_id)
+    emp.email = "delivery-target@topline.ph"
+    session.commit()
+
+    client.post("/certs/issue", data={"cn": "delivery-email-device", "request_id": str(uuid.uuid4()), "device_id": device_id})
+    cert = session.query(db.Certificate).filter_by(cn="delivery-email-device").one()
+
+    resp = client.get(f"/certs/{cert.serial}/delivery")
+    assert resp.status_code == 200
+    assert "delivery-target@topline.ph" in resp.text
+    assert f'/people/{emp.id}/enroll-resend' in resp.text
+
+
+def test_delivery_page_omits_send_email_button_when_no_email(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "delivery-noemail-admin", db.AdminRole.admin)
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+
+    device_id = create_test_device(app_settings, employee_name="delivery-noemail-target")
+    client.post("/certs/issue", data={"cn": "delivery-noemail-device", "request_id": str(uuid.uuid4()), "device_id": device_id})
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    cert = session.query(db.Certificate).filter_by(cn="delivery-noemail-device").one()
+
+    resp = client.get(f"/certs/{cert.serial}/delivery")
+    assert resp.status_code == 200
+    assert "enroll-resend" not in resp.text

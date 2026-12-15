@@ -84,7 +84,13 @@
   <div class="card p-4 mb-6">
     <h3 class="font-bold text-slate-900 dark:text-slate-100 text-sm mb-2">Self-service enrollment</h3>
     {% if not employee.email %}
-    <p class="text-sm text-slate-500 dark:text-slate-400">No email on file — add one to send an enrollment link.</p>
+    <p class="text-sm text-slate-500 dark:text-slate-400 mb-2">No email on file — add one to send an enrollment link.</p>
+    {% if can_manage %}
+    <form method="post" action="/people/{{ employee.id }}/email" class="flex gap-2">
+      <input type="email" name="email" required placeholder="name@topline.ph" class="field-input text-sm max-w-xs">
+      <button type="submit" class="btn-ghost text-xs py-1 px-2">Save</button>
+    </form>
+    {% endif %}
     {% elif not latest_enrollment_token %}
     <p class="text-sm text-slate-500 dark:text-slate-400">No enrollment link ever sent to {{ employee.email }}.</p>
     {% else %}
@@ -104,7 +110,7 @@
     </p>
     {% endif %}
     {% if can_manage and employee.email %}
-    <div class="mt-3 flex gap-2">
+    <div class="mt-3 flex gap-2 items-center">
       <form method="post" action="/people/{{ employee.id }}/enroll-resend">
         <button type="submit" class="btn-ghost text-xs py-1 px-2">Resend</button>
       </form>
@@ -113,6 +119,13 @@
         <button type="submit" class="btn-ghost text-xs py-1 px-2 text-rose-600 dark:text-rose-400">Revoke</button>
       </form>
       {% endif %}
+      <details class="text-xs">
+        <summary class="cursor-pointer text-slate-500 dark:text-slate-400 hover:underline">Change email</summary>
+        <form method="post" action="/people/{{ employee.id }}/email" class="flex gap-2 mt-2">
+          <input type="email" name="email" required value="{{ employee.email }}" class="field-input text-sm max-w-xs">
+          <button type="submit" class="btn-ghost text-xs py-1 px-2">Save</button>
+        </form>
+      </details>
     </div>
     {% endif %}
   </div>

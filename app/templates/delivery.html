@@ -45,6 +45,18 @@
     </div>
     {% endif %}
 
+    {% if employee and employee.email %}
+    <div class="rounded-lg border border-slate-200 dark:border-slate-700 p-4 flex items-center justify-between gap-3">
+      <div>
+        <div class="text-sm font-medium text-slate-700 dark:text-slate-200">Or send it to {{ employee.email }}</div>
+        <p class="text-xs text-slate-500 dark:text-slate-400">Issues a fresh single-use enrollment link and emails it directly — same flow as the QR above.</p>
+      </div>
+      <form method="post" action="/people/{{ employee.id }}/enroll-resend" class="shrink-0">
+        <button type="submit" class="btn-secondary text-sm">Send email</button>
+      </form>
+    </div>
+    {% endif %}
+
     <details class="group">
       <summary class="text-sm font-medium text-slate-700 dark:text-slate-200 cursor-pointer select-none flex items-center gap-1.5">
         <svg class="w-4 h-4 shrink-0 transition-transform group-open:rotate-90" viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M7.21 14.77a.75.75 0 0 1 .02-1.06L11.168 10 7.23 6.29a.75.75 0 1 1 1.04-1.08l4.5 4.25a.75.75 0 0 1 0 1.08l-4.5 4.25a.75.75 0 0 1-1.06-.02Z" clip-rule="evenodd"/></svg>

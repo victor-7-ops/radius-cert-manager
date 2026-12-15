@@ -23,8 +23,8 @@
       <input id="csv_file" name="csv_file" type="file" accept=".csv"
              class="w-full min-h-[44px] text-sm text-slate-600 dark:text-slate-300 file:mr-3 file:btn-secondary file:border-0 file:cursor-pointer">
       <p class="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-        Columns: <code class="font-mono bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded px-1">subsidiary_code, department_code, display_name, employee_number</code>
-        — subsidiary_code and department_code must already exist (create under <a href="/subsidiaries" class="text-brand-600 dark:text-brand-400 hover:underline">Subsidiaries</a> first). employee_number is optional but strongly recommended — it's how step 2 (devices) looks each person up.
+        Columns: <code class="font-mono bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200 rounded px-1">subsidiary_code, department_code, display_name, employee_number, legal_entity, email</code>
+        — subsidiary_code and department_code must already exist (create under <a href="/subsidiaries" class="text-brand-600 dark:text-brand-400 hover:underline">Subsidiaries</a> first). employee_number is optional but strongly recommended — it's how step 2 (devices) looks each person up. email is optional — set it here to skip the separate <a href="/bulk/employee-emails" class="text-brand-600 dark:text-brand-400 hover:underline">email backfill</a> step for self-service enrollment.
         <a href="/bulk/employees/template.csv" class="text-brand-600 dark:text-brand-400 hover:underline font-medium">Download a starter CSV</a>.
       </p>
     </div>

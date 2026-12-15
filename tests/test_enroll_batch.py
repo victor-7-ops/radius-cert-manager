@@ -96,3 +96,42 @@ def test_resend_issues_new_token_and_invalidates_previous(app_settings, throwawa
     newest = session.query(db.EnrollmentToken).filter_by(employee_id=emp.id).order_by(db.EnrollmentToken.created_at.desc()).first()
     assert newest.id != first_row.id
     assert newest.revoked_at is None
+
+
+def test_set_employee_email_directly(app_settings, throwaway_pki, monkeypatch):
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    admin = _seed_admin(app_settings, "set-email-admin")
+    app = create_app(app_settings)
+    client = TestClient(app)
+    login_as(client, app_settings, admin)
+
+    device_id = create_test_device(app_settings, employee_name="set-email-target")
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    device = session.get(db.Device, device_id)
+    emp = session.get(db.Employee, device.employee_id)
+    assert emp.email is None
+
+    resp = client.post(f"/people/{emp.id}/email", data={"email": "newperson@topline.ph"}, follow_redirects=False)
+    assert resp.status_code == 303
+    session.refresh(emp)
+    assert emp.email == "newperson@topline.ph"
+
+
+def test_set_employee_email_rejects_malformed(app_settings, throwaway_pki, monkeypatch):
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    admin = _seed_admin(app_settings, "set-email-admin-2")
+    app = create_app(app_settings)
+    client = TestClient(app)
+    login_as(client, app_settings, admin)
+
+    device_id = create_test_device(app_settings, employee_name="bad-email-target")
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    device = session.get(db.Device, device_id)
+    emp = session.get(db.Employee, device.employee_id)
+
+    resp = client.post(f"/people/{emp.id}/email", data={"email": "not-an-email"})
+    assert resp.status_code == 400
+    session.refresh(emp)
+    assert emp.email is None

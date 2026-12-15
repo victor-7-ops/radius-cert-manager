@@ -444,6 +444,8 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
                 {**form_context, "error": str(e)},
                 status_code=400,
             )
+        if result.superseded_serials:
+            deps.regenerate_and_push_crl()
         if result.bundle is None:
             # Deduped on request_id (HANDOFF-FLEET.md: prevents a
             # timeout-and-retry from minting two certs) -- the private
@@ -482,6 +484,8 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         qr_mc_url = f"{base}/certs/{serial}/mobileconfig/qr?token={qr_token}"
         install_url = f"{base}/certs/{serial}/install?token={qr_token}"
 
+        employee = session.get(db.Employee, cert.employee_id) if cert.employee_id else None
+
         return templates.TemplateResponse(
             request,
             "delivery.html",
@@ -495,6 +499,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
                 "qr_install_svg": h.qr_svg(install_url),
                 "install_url": install_url,
                 "qr_expires_minutes": auth.BUNDLE_QR_TOKEN_MAX_AGE_SECONDS // 60,
+                "employee": employee,
                 **_crl_banner_context(session),
             },
         )

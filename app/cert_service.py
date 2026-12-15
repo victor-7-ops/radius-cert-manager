@@ -14,7 +14,7 @@ import datetime
 import hashlib
 import json
 import random
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from cryptography import x509
@@ -73,6 +73,7 @@ class IssueResult:
     certificate: db.Certificate
     bundle: pki.Pkcs12Bundle | None
     deduped: bool = False
+    superseded_serials: list[str] = field(default_factory=list)
 
 
 def _lock(pki_path: Path) -> FileLock:
@@ -224,7 +225,34 @@ def _issue_one_locked(
     session.commit()
     session.refresh(row)
 
-    return IssueResult(certificate=row, bundle=bundle)
+    # One active cert per device, not per employee: a fresh issuance (not
+    # an explicit reissue/renewal -- that path deliberately overlaps, see
+    # reissue_certificate's own docstring) for a device that already has
+    # another active cert supersedes it. A deviceless cert (no device_id)
+    # has nothing to limit against.
+    superseded_serials: list[str] = []
+    if assignment and assignment.device_id and supersedes_id is None:
+        others = session.scalars(
+            select(db.Certificate).where(
+                db.Certificate.device_id == assignment.device_id,
+                db.Certificate.status == db.CertStatus.active,
+                db.Certificate.id != row.id,
+            )
+        ).all()
+        for old in others:
+            old.status = db.CertStatus.revoked
+            old.reason = f"superseded by new certificate for the same device (serial={serial})"
+            old.status_changed_at = datetime.datetime.now(datetime.timezone.utc)
+            old.status_changed_by = issued_by
+            db.audit(
+                session, actor=issued_by, action="revoked", target=old.cn,
+                detail=f"superseded by serial={serial}", subsidiary=old.subsidiary,
+            )
+            superseded_serials.append(old.serial)
+        if superseded_serials:
+            session.commit()
+
+    return IssueResult(certificate=row, bundle=bundle, superseded_serials=superseded_serials)
 
 
 def jittered_days(base_days: int, jitter: int) -> int:

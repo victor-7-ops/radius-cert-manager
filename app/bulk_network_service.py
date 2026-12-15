@@ -44,6 +44,7 @@ class EmployeeInputRow:
     display_name: str
     employee_number: str | None = None
     legal_entity: str | None = None
+    email: str | None = None
 
 
 @dataclass
@@ -104,6 +105,7 @@ _EMPLOYEE_HEADER_ALIASES = {
     # would always resolve to subsidiary_code and silently never hit
     # legal_entity.
     "legal_entity": {"legal_entity", "legal entity", "employer", "entity"},
+    "email": {"email", "email address", "e-mail"},
 }
 
 _DEVICE_HEADER_ALIASES = {
@@ -115,6 +117,9 @@ _DEVICE_HEADER_ALIASES = {
     "mac_address": {"mac_address", "mac", "mac address", "device mac"},
     "serial_number": {"serial_number", "serial", "serial number", "asset tag"},
 }
+
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 
 def _slugify_cn(*parts: str | None) -> str:
@@ -152,8 +157,8 @@ def parse_employee_csv(data: bytes) -> list[EmployeeInputRow]:
                 if field_name:
                     values[field_name] = cell.strip()
         else:
-            # Positional fallback: subsidiary_code, department_code, display_name, employee_number, legal_entity
-            keys = ["subsidiary_code", "department_code", "display_name", "employee_number", "legal_entity"]
+            # Positional fallback: subsidiary_code, department_code, display_name, employee_number, legal_entity, email
+            keys = ["subsidiary_code", "department_code", "display_name", "employee_number", "legal_entity", "email"]
             for i, cell in enumerate(raw):
                 if i < len(keys):
                     values[keys[i]] = cell.strip()
@@ -163,6 +168,7 @@ def parse_employee_csv(data: bytes) -> list[EmployeeInputRow]:
             display_name=values.get("display_name", ""),
             employee_number=values.get("employee_number") or None,
             legal_entity=values.get("legal_entity") or None,
+            email=values.get("email") or None,
         ))
     return out
 
@@ -241,6 +247,9 @@ def classify_employees(session: Session, rows: list[EmployeeInputRow]) -> list[E
             if dup:
                 out.append(EmployeePreviewRow(r, "duplicate", f"employee_number '{r.employee_number}' already exists"))
                 continue
+        if r.email and not _EMAIL_RE.match(r.email.strip()):
+            out.append(EmployeePreviewRow(r, "malformed", f"'{r.email}' doesn't look like an email address"))
+            continue
         out.append(EmployeePreviewRow(r, "valid"))
     return out
 
@@ -265,6 +274,8 @@ def confirm_employees(actor: db.Admin, session: Session, rows: list[EmployeeInpu
                 actor, sub.id, r.display_name, dept.id, r.employee_number, session,
                 legal_entity=r.legal_entity,
             )
+            if r.email:
+                emp.email = r.email.strip()
             session.commit()
             result.rows.append(BatchRowResult(label=label, ok=True, detail=emp.id))
         except Exception as e:  # noqa: BLE001 - one bad row must not sink the batch
@@ -441,8 +452,6 @@ def confirm_devices(
 # shape as the two flows above, deliberately NOT folded into
 # parse_employee_csv/classify_employees -- those create new employees,
 # this only updates email on employees that already exist.
-
-_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 _EMAIL_BACKFILL_HEADER_ALIASES = {
     "subsidiary_code": {"subsidiary_code", "subsidiary", "company", "company code"},
