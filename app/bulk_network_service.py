@@ -434,3 +434,122 @@ def confirm_devices(
             zf.writestr("manifest.csv", manifest_buf.getvalue())
 
     return result, zip_buf.getvalue()
+
+
+# W3 (Round 16 follow-up): backfill Employee.email for existing employees
+# so enroll-batch has anyone eligible to send to. Same preview-then-confirm
+# shape as the two flows above, deliberately NOT folded into
+# parse_employee_csv/classify_employees -- those create new employees,
+# this only updates email on employees that already exist.
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+_EMAIL_BACKFILL_HEADER_ALIASES = {
+    "subsidiary_code": {"subsidiary_code", "subsidiary", "company", "company code"},
+    "employee_number": {"employee_number", "employee number", "employee #", "emp number", "id"},
+    "email": {"email", "email address", "e-mail"},
+}
+
+
+@dataclass
+class EmailBackfillInputRow:
+    subsidiary_code: str
+    employee_number: str
+    email: str
+
+
+@dataclass
+class EmailBackfillPreviewRow:
+    row: EmailBackfillInputRow
+    classification: str  # "valid" | "malformed"
+    reason: str | None = None
+    display_name: str | None = None
+
+
+def parse_email_backfill_csv(data: bytes) -> list[EmailBackfillInputRow]:
+    text = data.decode("utf-8-sig", errors="replace")
+    reader = csv.reader(io.StringIO(text))
+    all_rows = [r for r in reader if any(c.strip() for c in r)]
+    if not all_rows:
+        return []
+
+    header_map = {i: _match_header(cell, _EMAIL_BACKFILL_HEADER_ALIASES) for i, cell in enumerate(all_rows[0])}
+    has_header = any(header_map.values())
+    data_rows = all_rows[1:] if has_header else all_rows
+
+    out = []
+    for raw in data_rows:
+        values = {}
+        if has_header:
+            for i, cell in enumerate(raw):
+                field_name = header_map.get(i)
+                if field_name:
+                    values[field_name] = cell.strip()
+        else:
+            keys = ["subsidiary_code", "employee_number", "email"]
+            for i, cell in enumerate(raw):
+                if i < len(keys):
+                    values[keys[i]] = cell.strip()
+        out.append(EmailBackfillInputRow(
+            subsidiary_code=values.get("subsidiary_code", ""),
+            employee_number=values.get("employee_number", ""),
+            email=values.get("email", ""),
+        ))
+    return out
+
+
+def classify_email_backfill(session: Session, rows: list[EmailBackfillInputRow]) -> list[EmailBackfillPreviewRow]:
+    if len(rows) > MAX_BATCH_SIZE:
+        raise BatchTooLargeError(f"batch of {len(rows)} exceeds cap of {MAX_BATCH_SIZE}")
+
+    out = []
+    for r in rows:
+        if not r.subsidiary_code.strip():
+            out.append(EmailBackfillPreviewRow(r, "malformed", "missing subsidiary_code"))
+            continue
+        if not r.employee_number.strip():
+            out.append(EmailBackfillPreviewRow(r, "malformed", "missing employee_number"))
+            continue
+        if not _EMAIL_RE.match(r.email.strip()):
+            out.append(EmailBackfillPreviewRow(r, "malformed", f"'{r.email}' doesn't look like an email address"))
+            continue
+        sub = session.scalar(select(db.Subsidiary).where(db.Subsidiary.code == r.subsidiary_code.strip().lower()))
+        if not sub:
+            out.append(EmailBackfillPreviewRow(r, "malformed", f"unknown subsidiary_code '{r.subsidiary_code}'"))
+            continue
+        emp = session.scalar(
+            select(db.Employee).where(
+                db.Employee.subsidiary_id == sub.id,
+                db.Employee.employee_number == r.employee_number.strip(),
+            )
+        )
+        if not emp:
+            out.append(EmailBackfillPreviewRow(r, "malformed", f"no employee with number '{r.employee_number}' in {r.subsidiary_code}"))
+            continue
+        out.append(EmailBackfillPreviewRow(r, "valid", display_name=emp.display_name))
+    return out
+
+
+def confirm_email_backfill(actor: db.Admin, session: Session, rows: list[EmailBackfillInputRow]) -> BatchResult:
+    result = BatchResult(batch_id="email-backfill")
+    for r in rows:
+        try:
+            sub = session.scalar(select(db.Subsidiary).where(db.Subsidiary.code == r.subsidiary_code.strip().lower()))
+            if not sub:
+                raise network_policy.PolicyValidationError(f"unknown subsidiary_code '{r.subsidiary_code}'")
+            emp = session.scalar(
+                select(db.Employee).where(
+                    db.Employee.subsidiary_id == sub.id,
+                    db.Employee.employee_number == r.employee_number.strip(),
+                )
+            )
+            if not emp:
+                raise network_policy.PolicyValidationError(f"no employee with number '{r.employee_number}'")
+            emp.email = r.email.strip()
+            session.commit()
+            db.audit(session, actor=actor.username, action="employee.email_backfilled", target=emp.id, detail=r.email.strip())
+            result.rows.append(BatchRowResult(label=emp.display_name, ok=True, detail=r.email.strip()))
+        except Exception as e:  # noqa: BLE001 - one bad row must not sink the batch
+            session.rollback()
+            result.rows.append(BatchRowResult(label=r.employee_number, ok=False, error=str(e)))
+    return result

@@ -191,4 +191,79 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             headers={"Content-Disposition": f'attachment; filename="{batch_id}.zip"'},
         )
 
+    # W3 (Round 16 follow-up): backfill Employee.email so enroll-batch has
+    # someone to send to. Updates existing employees only, never creates.
+    @router.get("/bulk/employee-emails")
+    def employee_emails_form(request: Request, admin: db.Admin = Depends(deps.require_admin)):
+        session = deps.get_db_session()
+        return templates.TemplateResponse(
+            request, "bulk_employee_emails.html", {"admin": admin, **crl_health.banner_context(session)}
+        )
+
+    @router.get("/bulk/employee-emails/template.csv")
+    def employee_emails_template(admin: db.Admin = Depends(deps.require_admin)):
+        sample = (
+            "subsidiary_code,employee_number,email\r\n"
+            "topline,EMP-001,juan.delacruz@topline.ph\r\n"
+            "topline,EMP-002,maria.santos@topline.ph\r\n"
+        )
+        return Response(
+            content=sample, media_type="text/csv",
+            headers={"Content-Disposition": 'attachment; filename="bulk-employee-emails-template.csv"'},
+        )
+
+    @router.post("/bulk/employee-emails/preview")
+    async def employee_emails_preview(
+        request: Request, csv_file: UploadFile = None,
+        admin: db.Admin = Depends(deps.require_write),
+    ):
+        session = deps.get_db_session()
+        if csv_file is None or not csv_file.filename:
+            return templates.TemplateResponse(
+                request, "bulk_employee_emails.html",
+                {"admin": admin, "error": "Choose a CSV file first.", **crl_health.banner_context(session)},
+                status_code=400,
+            )
+        input_rows = bns.parse_email_backfill_csv(await csv_file.read())
+        try:
+            rows = bns.classify_email_backfill(session, input_rows)
+        except bns.BatchTooLargeError as e:
+            return templates.TemplateResponse(
+                request, "bulk_employee_emails.html",
+                {"admin": admin, "error": str(e), **crl_health.banner_context(session)},
+                status_code=400,
+            )
+
+        batch_token = str(uuid.uuid4())
+        deps.store_pending_preview(batch_token, [
+            {"subsidiary_code": r.row.subsidiary_code, "employee_number": r.row.employee_number, "email": r.row.email}
+            for r in rows if r.classification == "valid"
+        ])
+        return templates.TemplateResponse(
+            request, "bulk_employee_emails_preview.html",
+            {
+                "admin": admin, "rows": rows, "batch_token": batch_token,
+                "valid_count": sum(1 for r in rows if r.classification == "valid"),
+                "total_count": len(rows),
+                **crl_health.banner_context(session),
+            },
+        )
+
+    @router.post("/bulk/employee-emails/confirm")
+    def employee_emails_confirm(
+        request: Request, batch_token: str = Form(...),
+        admin: db.Admin = Depends(deps.require_write),
+    ):
+        valid_dicts = deps.take_pending_preview(batch_token)
+        if valid_dicts is None:
+            raise HTTPException(status.HTTP_410_GONE, "preview expired or already confirmed")
+
+        session = deps.get_db_session()
+        valid_rows = [bns.EmailBackfillInputRow(**d) for d in valid_dicts]
+        result = bns.confirm_email_backfill(admin, session, valid_rows)
+        return templates.TemplateResponse(
+            request, "bulk_network_result.html",
+            {"admin": admin, "kind": "employee-emails", "result": result, **crl_health.banner_context(session)},
+        )
+
     return router
