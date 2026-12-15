@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import enum
+import threading
 import uuid
 
 from sqlalchemy import (
@@ -1157,6 +1158,25 @@ def revoke_active_enrollment_tokens_for_employee(session: Session, employee_id: 
         .execution_options(synchronize_session=False)
     )
     session.commit()
+
+
+_enrollment_token_locks: dict[str, threading.Lock] = {}
+_enrollment_token_locks_guard = threading.Lock()
+
+
+def reissue_enrollment_token(session: Session, employee_id: str, cert_serial: str) -> str:
+    """revoke-then-create, atomic per employee. Two resend clicks close
+    together (a double-click, or two admins acting at once) each ran their
+    own revoke-then-create without this lock: neither's revoke saw the
+    other's not-yet-committed insert, so both tokens ended up active at
+    once -- exactly the invariant resend exists to guarantee. One lock per
+    employee_id keeps unrelated employees' resends from blocking each
+    other."""
+    with _enrollment_token_locks_guard:
+        lock = _enrollment_token_locks.setdefault(employee_id, threading.Lock())
+    with lock:
+        revoke_active_enrollment_tokens_for_employee(session, employee_id)
+        return create_enrollment_token(session, employee_id, cert_serial)
 
 
 def record_enrollment_attempt(

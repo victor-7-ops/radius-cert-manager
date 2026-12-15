@@ -154,6 +154,34 @@ def test_resend_revokes_previous_active_token(session):
     assert db.try_consume_enrollment_token(session, second_row.id) is True
 
 
+def test_concurrent_reissue_leaves_exactly_one_active_token(engine):
+    with Session(engine) as setup_session:
+        emp = _make_employee(setup_session)
+        cert = _make_active_cert(setup_session, emp.id)
+        emp_id, serial = emp.id, cert.serial
+
+    tokens = []
+    lock = threading.Lock()
+
+    def reissue():
+        with Session(engine) as thread_session:
+            t = db.reissue_enrollment_token(thread_session, emp_id, serial)
+            with lock:
+                tokens.append(t)
+
+    threads = [threading.Thread(target=reissue) for _ in range(10)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    with Session(engine) as check_session:
+        rows = check_session.query(db.EnrollmentToken).filter_by(employee_id=emp_id).all()
+        active = [r for r in rows if r.revoked_at is None and r.consumed_at is None]
+        assert len(rows) == 10
+        assert len(active) == 1
+
+
 def test_mark_opened_is_idempotent_first_write_wins(session):
     emp = _make_employee(session)
     cert = _make_active_cert(session, emp.id)

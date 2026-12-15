@@ -80,8 +80,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             if emp is None or not emp.email or cert is None:
                 skipped += 1
                 continue
-            db.revoke_active_enrollment_tokens_for_employee(session, emp_id)
-            token = db.create_enrollment_token(session, emp_id, cert.serial)
+            token = db.reissue_enrollment_token(session, emp_id, cert.serial)
             enroll_url = f"{base}/enroll/{token}"
             expires_at = db._now() + db.datetime.timedelta(days=db.ENROLLMENT_TOKEN_EXPIRES_DAYS)
             if mailer.send_enrollment_email(deps.settings, emp.email, emp.display_name, enroll_url, expires_at):
@@ -131,8 +130,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         if cert is None:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "employee has no active certificate")
 
-        db.revoke_active_enrollment_tokens_for_employee(session, employee_id)
-        token = db.create_enrollment_token(session, employee_id, cert.serial)
+        token = db.reissue_enrollment_token(session, employee_id, cert.serial)
         base = str(request.base_url).rstrip("/")
         expires_at = db._now() + db.datetime.timedelta(days=db.ENROLLMENT_TOKEN_EXPIRES_DAYS)
         sent = mailer.send_enrollment_email(deps.settings, emp.email, emp.display_name, f"{base}/enroll/{token}", expires_at)
