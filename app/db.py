@@ -23,6 +23,7 @@ from sqlalchemy import (
     event,
     select,
     text,
+    update,
 )
 from sqlalchemy.orm import (
     DeclarativeBase,
@@ -58,6 +59,12 @@ class AdminRole(str, enum.Enum):
 
 def _now() -> datetime.datetime:
     return datetime.datetime.now(datetime.timezone.utc)
+
+
+def _aware(dt: datetime.datetime) -> datetime.datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=datetime.timezone.utc)
+    return dt
 
 
 def _uuid() -> str:
@@ -414,6 +421,9 @@ class Employee(Base):
     # Fuels staff hold certificates?" is unanswerable once they're all
     # filed under one tenant.
     legal_entity: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    # W3 self-service enrollment (Round 16): nullable, not every employee has
+    # one on file yet. enroll-batch skips anyone without it.
+    email: Mapped[str | None] = mapped_column(String, nullable=True)
     status: Mapped[str] = mapped_column(String, default="active", index=True)  # active, offboarding, offboarded
     created_at: Mapped[datetime.datetime] = mapped_column(
         DateTime(timezone=True), default=_now
@@ -425,6 +435,44 @@ class Employee(Base):
     devices: Mapped[list["Device"]] = relationship(
         back_populates="employee", cascade="all, delete-orphan"
     )
+
+
+class EnrollmentToken(Base):
+    """W3 self-service enrollment (Round 16): a single-use, time-limited
+    gate in front of the existing QR/install flow (app/routes/web_certs.py).
+    A clicked link proves control of a mailbox and nothing more -- see
+    deploy/W3-SELF-SERVICE-ENROLLMENT-DESIGN.md's identity-assurance note
+    and GET /enroll/{token}'s own docstring. Token is stored hashed, same
+    primitive as Site.auth_token_hash (app/auth.hash_password)."""
+
+    __tablename__ = "enrollment_tokens"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    token_hash: Mapped[str] = mapped_column(String, index=True)
+    employee_id: Mapped[str] = mapped_column(String, ForeignKey("employees.id"), index=True)
+    cert_serial: Mapped[str] = mapped_column(String, index=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=_now)
+    expires_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True))
+    sent_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    opened_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    consumed_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime.datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class EnrollmentAttempt(Base):
+    """Every GET /enroll/{token} hit, including reused/expired/revoked ones
+    (W3 design: "every attempt...logged"). Kept separate from EnrollmentToken
+    so a flood of reuse attempts against one token never mutates the token
+    row itself."""
+
+    __tablename__ = "enrollment_attempts"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    token_hash: Mapped[str] = mapped_column(String, index=True)
+    outcome: Mapped[str] = mapped_column(String)  # ok, not_found, expired, revoked, consumed, cert_revoked
+    ip_address: Mapped[str | None] = mapped_column(String, nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime.datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class Device(Base):
@@ -881,6 +929,7 @@ _CRL_STATE_COLUMN_MIGRATIONS = [
 
 _EMPLOYEE_COLUMN_MIGRATIONS = [
     ("legal_entity", "VARCHAR"),
+    ("email", "VARCHAR"),
 ]
 
 _NETWORK_ROLE_COLUMN_MIGRATIONS = [
@@ -1026,3 +1075,101 @@ def audit(
             subsidiary=subsidiary, site_id=site_id,
         )
     )
+
+
+# W3 self-service enrollment (Round 16).
+
+ENROLLMENT_TOKEN_EXPIRES_DAYS = 7
+
+
+def create_enrollment_token(session: Session, employee_id: str, cert_serial: str) -> str:
+    """Returns the plaintext token -- shown/sent once, never stored. Reuses
+    app.auth's password hasher, same primitive as Site.auth_token_hash."""
+    import secrets as _secrets
+    from app import auth as _auth
+
+    token = _secrets.token_urlsafe(32)
+    record = EnrollmentToken(
+        token_hash=_auth.hash_password(token),
+        employee_id=employee_id,
+        cert_serial=cert_serial,
+        expires_at=_now() + datetime.timedelta(days=ENROLLMENT_TOKEN_EXPIRES_DAYS),
+    )
+    session.add(record)
+    session.commit()
+    return token
+
+
+def find_enrollment_token(session: Session, candidate: str) -> EnrollmentToken | None:
+    """O(active enrollment tokens) scan, same tradeoff as site_auth.require_site
+    -- hashed tokens aren't indexable. Scans ALL tokens (not just valid ones)
+    so the caller can distinguish not_found from expired/revoked/consumed."""
+    from app import auth as _auth
+
+    for row in session.scalars(select(EnrollmentToken)):
+        if _auth.verify_password(candidate, row.token_hash):
+            return row
+    return None
+
+
+def try_consume_enrollment_token(session: Session, token_id: str) -> bool:
+    """Atomic check-and-set: the WHERE clause re-checks every validity
+    condition inside the single UPDATE, so two concurrent requests for the
+    same token can never both succeed (design: "not a read followed by a
+    write")."""
+    now = _now()
+    result = session.execute(
+        update(EnrollmentToken)
+        .where(
+            EnrollmentToken.id == token_id,
+            EnrollmentToken.consumed_at.is_(None),
+            EnrollmentToken.revoked_at.is_(None),
+            EnrollmentToken.expires_at > now,
+        )
+        .values(consumed_at=now)
+        .execution_options(synchronize_session=False)
+    )
+    session.commit()
+    return result.rowcount == 1
+
+
+def mark_enrollment_token_opened(session: Session, token_id: str) -> None:
+    session.execute(
+        update(EnrollmentToken)
+        .where(EnrollmentToken.id == token_id, EnrollmentToken.opened_at.is_(None))
+        .values(opened_at=_now())
+        .execution_options(synchronize_session=False)
+    )
+    session.commit()
+
+
+def revoke_active_enrollment_tokens_for_employee(session: Session, employee_id: str) -> None:
+    """Used by resend -- the previous token must stop working once a new
+    one is issued, or an old email link stays live indefinitely."""
+    session.execute(
+        update(EnrollmentToken)
+        .where(
+            EnrollmentToken.employee_id == employee_id,
+            EnrollmentToken.consumed_at.is_(None),
+            EnrollmentToken.revoked_at.is_(None),
+        )
+        .values(revoked_at=_now())
+        .execution_options(synchronize_session=False)
+    )
+    session.commit()
+
+
+def record_enrollment_attempt(
+    session: Session,
+    token_hash_for_lookup: str,
+    outcome: str,
+    ip_address: str | None,
+    user_agent: str | None,
+) -> None:
+    session.add(
+        EnrollmentAttempt(
+            token_hash=token_hash_for_lookup, outcome=outcome,
+            ip_address=ip_address, user_agent=(user_agent or "")[:500] or None,
+        )
+    )
+    session.commit()

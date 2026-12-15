@@ -205,6 +205,50 @@ def test_session_retention_deletes_old_rows(session, tmp_path):
     assert session.scalar(select(db.AdminSession)) is None
 
 
+def test_enrollment_token_retention_deletes_old_rows(session, tmp_path):
+    """W3 (Round 16): enrollment_tokens holds employee_id + cert_serial --
+    personal data, same reasoning as the other three periods."""
+    old = _now() - datetime.timedelta(days=100)
+    sub = session.scalar(select(db.Subsidiary))
+    dept = db.Department(subsidiary_id=sub.id, code="ret-test", display_name="Retention Test")
+    session.add(dept)
+    session.flush()
+    emp = db.Employee(subsidiary_id=sub.id, display_name="Retention Employee", department_id=dept.id, email="r@topline.ph")
+    session.add(emp)
+    session.flush()
+    session.add(db.EnrollmentToken(
+        token_hash="irrelevant", employee_id=emp.id, cert_serial="irrelevant",
+        created_at=old, expires_at=old + datetime.timedelta(days=7),
+    ))
+    session.commit()
+
+    settings = _settings(tmp_path, enrollment_token_retention_days=30)
+    report = retention.run_retention(session, settings, dry_run=False)
+    assert report.enrollment_token_count == 1
+    assert session.scalar(select(db.EnrollmentToken)) is None
+
+
+def test_enrollment_token_retention_unset_is_a_no_op(session, tmp_path):
+    old = _now() - datetime.timedelta(days=100)
+    sub = session.scalar(select(db.Subsidiary))
+    dept = db.Department(subsidiary_id=sub.id, code="ret-test-2", display_name="Retention Test 2")
+    session.add(dept)
+    session.flush()
+    emp = db.Employee(subsidiary_id=sub.id, display_name="Retention Employee 2", department_id=dept.id, email="r2@topline.ph")
+    session.add(emp)
+    session.flush()
+    session.add(db.EnrollmentToken(
+        token_hash="irrelevant", employee_id=emp.id, cert_serial="irrelevant",
+        created_at=old, expires_at=old + datetime.timedelta(days=7),
+    ))
+    session.commit()
+
+    settings = _settings(tmp_path)  # enrollment_token_retention_days unset
+    report = retention.run_retention(session, settings, dry_run=False)
+    assert report.enrollment_token_count == 0
+    assert session.scalar(select(db.EnrollmentToken)) is not None
+
+
 def test_find_eligible_certs_orders_by_expires_at_so_large_tables_make_progress(session, tmp_path, monkeypatch):
     """HANDOFF-LIFECYCLE.md §0: without an ORDER BY, an arbitrary slice of
     a table above BATCH_SIZE*4 unminimised rows could come back and never

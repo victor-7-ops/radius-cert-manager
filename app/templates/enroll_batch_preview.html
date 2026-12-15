@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Enrollment batch preview — Certificate Manager{% endblock %}
+{% block content %}
+<h1 class="page-title mb-1">Enrollment batch preview</h1>
+<p class="page-subtitle mb-6">
+  Nothing is sent until you confirm. <span class="font-medium text-slate-700 dark:text-slate-200">{{ count }}</span> employee{{ "s" if count != 1 else "" }} with an email on file and an active certificate.
+</p>
+
+<div class="table-shell mb-6">
+  <table>
+    <thead>
+      <tr><th>Name</th><th>Email</th><th>Certificate CN</th></tr>
+    </thead>
+    <tbody>
+      {% for emp, cert in pairs %}
+      <tr>
+        <td class="text-slate-900 dark:text-slate-100">{{ emp.display_name }}</td>
+        <td class="font-mono text-sm">{{ emp.email }}</td>
+        <td class="font-mono text-sm">{{ cert.cn }}</td>
+      </tr>
+      {% endfor %}
+      {% if not pairs %}
+      <tr><td colspan="3" class="text-center text-slate-400 dark:text-slate-500 py-8">No eligible employees — each needs an email on file and an active certificate.</td></tr>
+      {% endif %}
+    </tbody>
+  </table>
+</div>
+
+{% if count > 0 %}
+<form method="post" action="/employees/enroll-batch" class="max-w-md"
+      onsubmit="const b=this.querySelector('button'); b.disabled=true; b.innerText='Sending…';">
+  <input type="hidden" name="batch_token" value="{{ batch_token }}">
+  <button type="submit" class="btn-primary w-full">
+    Send {{ count }} enrollment link{{ "s" if count != 1 else "" }}
+  </button>
+</form>
+{% endif %}
+{% endblock %}

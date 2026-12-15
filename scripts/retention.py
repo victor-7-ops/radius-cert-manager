@@ -46,6 +46,7 @@ def main() -> int:
     print(f"certificates {'would be minimised' if would else 'minimised'}: {report.cert_count}")
     print(f"audit rows {'would have detail redacted' if would else 'had detail redacted'}: {report.audit_count}")
     print(f"admin sessions {'would be deleted' if would else 'deleted'}: {report.session_count}")
+    print(f"enrollment tokens {'would be deleted' if would else 'deleted'}: {report.enrollment_token_count}")
     return 0
 
 

@@ -81,6 +81,23 @@ class Settings(BaseSettings):
     cert_retention_days: int | None = None
     audit_retention_days: int | None = None
     session_retention_days: int | None = None
+    # W3 (Round 16): enrollment_tokens holds employee_id + cert_serial --
+    # personal data, same reasoning as the three periods above. A FOURTH
+    # unset period, flagged here per the round's own instruction rather
+    # than silently added: this is a new category, not folded into an
+    # existing one, because its data shape (who-was-sent-what-and-when)
+    # doesn't match certs/audit/sessions.
+    enrollment_token_retention_days: int | None = None
+
+    # W3 (Round 16): all optional, same opt-in shape as alert_webhook_url.
+    # smtp_host unset means enroll-batch still issues tokens but skips
+    # sending -- never a hard dependency on a relay existing.
+    smtp_host: str | None = None
+    smtp_port: int = 587
+    smtp_user: str | None = None
+    smtp_password: str | None = None
+    smtp_from: str | None = None
+    smtp_use_tls: bool = True
 
     liveness_token: str | None = None
     # If set, GET /api/live/{liveness_token} returns 200 with no auth —

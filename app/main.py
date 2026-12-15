@@ -49,6 +49,8 @@ from app.routes.liveness import get_router as get_liveness_router
 from app.routes.metrics import get_router as get_metrics_router
 from app.routes.network_policy import get_router as get_network_policy_router
 from app.routes.employees import get_router as get_employees_router
+from app.routes.enroll import get_router as get_enroll_router
+from app.routes.web_enroll import get_router as get_web_enroll_router
 
 BASE_DIR = Path(__file__).resolve().parent
 
@@ -611,12 +613,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(get_sites_admin_router(deps))
     app.include_router(get_web_sites_router(deps, templates))
     app.include_router(get_web_subsidiaries_router(deps, templates))
+    # Registered before get_web_employees_router: that router has
+    # GET /employees/{employee_key}, which would otherwise shadow
+    # /employees/enroll-batch (FastAPI matches in registration order).
+    app.include_router(get_web_enroll_router(deps, templates))
     app.include_router(get_web_employees_router(deps, templates))
     app.include_router(get_web_renewals_router(deps, templates))
     app.include_router(get_liveness_router(deps))
     app.include_router(get_metrics_router(deps))
     app.include_router(get_network_policy_router(deps))
     app.include_router(get_employees_router(deps))
+    app.include_router(get_enroll_router(deps))
     app.include_router(get_web_certs_router(deps, templates))
     app.include_router(get_web_account_router(deps, templates))
     app.include_router(get_web_admins_router(deps, templates))

@@ -60,6 +60,7 @@ class RetentionReport:
     certs_eligible: list[db.Certificate] = field(default_factory=list)
     audit_rows_eligible: list[db.AuditLog] = field(default_factory=list)
     sessions_eligible: list[db.AdminSession] = field(default_factory=list)
+    enrollment_tokens_eligible: list[db.EnrollmentToken] = field(default_factory=list)
     applied: bool = False
 
     @property
@@ -73,6 +74,10 @@ class RetentionReport:
     @property
     def session_count(self) -> int:
         return len(self.sessions_eligible)
+
+    @property
+    def enrollment_token_count(self) -> int:
+        return len(self.enrollment_tokens_eligible)
 
 
 def _cert_cutoff_reached(cert: db.Certificate, retention_days: int, now: datetime.datetime) -> bool:
@@ -130,6 +135,15 @@ def find_eligible_sessions(session: Session, retention_days: int, now: datetime.
     return list(rows)
 
 
+def find_eligible_enrollment_tokens(session: Session, retention_days: int, now: datetime.datetime | None = None) -> list[db.EnrollmentToken]:
+    now = now or _now()
+    cutoff = now - datetime.timedelta(days=retention_days)
+    rows = session.scalars(
+        select(db.EnrollmentToken).where(db.EnrollmentToken.created_at <= cutoff).limit(BATCH_SIZE)
+    ).all()
+    return list(rows)
+
+
 def build_report(session: Session, settings: Settings, now: datetime.datetime | None = None) -> RetentionReport:
     """Read-only: what run_retention() would touch. Unset config means
     that category contributes nothing — this is what dry-run mode shows
@@ -149,6 +163,11 @@ def build_report(session: Session, settings: Settings, now: datetime.datetime | 
         sessions_eligible=(
             find_eligible_sessions(session, settings.session_retention_days, now)
             if settings.session_retention_days is not None
+            else []
+        ),
+        enrollment_tokens_eligible=(
+            find_eligible_enrollment_tokens(session, settings.enrollment_token_retention_days, now)
+            if settings.enrollment_token_retention_days is not None
             else []
         ),
     )
@@ -212,6 +231,21 @@ def run_retention(session: Session, settings: Settings, dry_run: bool = True, no
             target="admin_sessions",
             detail=f"{count} admin session(s) deleted "
             f"under session_retention_days={settings.session_retention_days}",
+        )
+        session.commit()
+
+    if report.enrollment_tokens_eligible:
+        count = len(report.enrollment_tokens_eligible)
+        for row in report.enrollment_tokens_eligible:
+            session.delete(row)
+        session.commit()
+        db.audit(
+            session,
+            actor="system",
+            action="retention.enrollment_tokens_deleted",
+            target="enrollment_tokens",
+            detail=f"{count} enrollment token(s) deleted "
+            f"under enrollment_token_retention_days={settings.enrollment_token_retention_days}",
         )
         session.commit()
 
