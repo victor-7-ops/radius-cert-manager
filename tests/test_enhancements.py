@@ -702,7 +702,10 @@ def test_delete_employee_route_deletes_clean_record(app_settings, throwaway_pki,
     assert session2.get(db.Employee, emp.id) is None
 
 
-def test_smart_install_serves_mobileconfig_on_apple_user_agent(app_settings, throwaway_pki, monkeypatch):
+_APPLE_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"
+
+
+def test_smart_install_serves_guided_page_on_apple_user_agent(app_settings, throwaway_pki, monkeypatch):
     monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
     _write_throwaway_pki(app_settings, throwaway_pki)
     admin = _seed_admin(app_settings, "install-mac-admin", db.AdminRole.admin)
@@ -719,18 +722,23 @@ def test_smart_install_serves_mobileconfig_on_apple_user_agent(app_settings, thr
     resp = anon_client.get(
         f"/certs/{cert.serial}/install",
         params={"token": token},
-        headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"},
+        headers={"User-Agent": _APPLE_UA},
     )
     assert resp.status_code == 200
-    assert resp.headers["content-type"] == "application/x-apple-as-config"
+    assert "profile.mobileconfig" in resp.text
 
-    # single-use, same as the other QR flows
-    resp2 = anon_client.get(
-        f"/certs/{cert.serial}/install",
-        params={"token": token},
-        headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"},
-    )
-    assert resp2.status_code == 410
+    # page load doesn't consume -- the real download link still works
+    import re
+
+    match = re.search(r'install/apple/profile\.mobileconfig\?token=([^"&]+)', resp.text)
+    assert match
+    download_resp = anon_client.get(f"/certs/{cert.serial}/install/apple/profile.mobileconfig", params={"token": match.group(1)})
+    assert download_resp.status_code == 200
+    assert download_resp.headers["content-type"] == "application/x-apple-as-config"
+
+    # single-use: a second download attempt is gone
+    download_resp2 = anon_client.get(f"/certs/{cert.serial}/install/apple/profile.mobileconfig", params={"token": match.group(1)})
+    assert download_resp2.status_code == 410
 
 
 def test_smart_install_serves_zip_on_windows_user_agent(app_settings, throwaway_pki, monkeypatch):
@@ -1143,9 +1151,9 @@ def test_android_install_routes_reject_expired_page_token(app_settings, throwawa
     assert resp3.status_code == 403
 
 
-def test_smart_install_apple_and_zip_unaffected_by_android_page(app_settings, throwaway_pki, monkeypatch):
-    """Regression guard: adding the Android page/token must not change
-    smart_install's existing behavior for other platforms."""
+def test_smart_install_zip_unaffected_by_android_page(app_settings, throwaway_pki, monkeypatch):
+    """Regression guard: adding the Android/Apple guided pages must not
+    change smart_install's existing behavior for Windows/Linux."""
     monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
     _write_throwaway_pki(app_settings, throwaway_pki)
     admin = _seed_admin(app_settings, "android-regress-admin", db.AdminRole.admin)
@@ -1153,19 +1161,19 @@ def test_smart_install_apple_and_zip_unaffected_by_android_page(app_settings, th
     app = create_app(app_settings)
     client = TestClient(app)
     _login(client, app_settings, admin)
-    client.post("/certs/issue", data={"cn": "android-regress-mac", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
+    client.post("/certs/issue", data={"cn": "android-regress-win", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
     session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
-    cert = session.query(db.Certificate).filter_by(cn="android-regress-mac").one()
+    cert = session.query(db.Certificate).filter_by(cn="android-regress-win").one()
     token = auth.make_bundle_qr_token(app_settings.secret_key, cert.serial)
 
     anon_client = TestClient(app)
     resp = anon_client.get(
         f"/certs/{cert.serial}/install",
         params={"token": token},
-        headers={"User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"},
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
     )
     assert resp.status_code == 200
-    assert resp.headers["content-type"] == "application/x-apple-as-config"
+    assert resp.headers["content-type"] == "application/zip"
 
 
 def test_delivery_page_shows_send_email_button_when_employee_has_email(app_settings, throwaway_pki, monkeypatch):

@@ -827,29 +827,28 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
                 },
             )
 
+        if is_apple:
+            # Same guided-page shape as Android (Round 18): a short page
+            # explaining what iOS is about to do, PEEK only -- its own
+            # profile.mobileconfig link is what actually consumes, so a
+            # page reload must not burn the one real delivery.
+            if not deps.peek_pending_bundle(serial):
+                raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+            page_token = auth.make_android_page_token(deps.secret_key, serial)
+            return templates.TemplateResponse(
+                request,
+                "apple_install.html",
+                {
+                    "cert": cert,
+                    "serial": serial,
+                    "page_token": page_token,
+                    "page_expires_minutes": auth.ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS // 60,
+                },
+            )
+
         bundle = deps.take_pending_bundle(serial)
         if bundle is None:
             raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
-
-        if is_apple:
-            from app import mobileconfig
-
-            cfg_bytes = mobileconfig.generate_mobileconfig(
-                cn=cert.cn,
-                serial=serial,
-                pkcs12_data=bundle.data,
-                ca_cert=deps.inter_cert,
-                root_cert=deps.root_cert,
-                wifi_ssid=_ssids_for_cert(session, cert),
-                export_password=bundle.password,
-                organization=cert.subsidiary,
-                tls_trusted_server_names=config_module.apple_tls_trusted_server_names(deps.settings),
-            )
-            return Response(
-                content=cfg_bytes,
-                media_type="application/x-apple-as-config",
-                headers={"Content-Disposition": f'attachment; filename="{cert.cn}.mobileconfig"'},
-            )
 
         zip_bytes, folder_name = _build_onboard_zip(cert, bundle, session)
         return Response(
@@ -940,6 +939,42 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             content=bundle.data,
             media_type="application/x-pkcs12",
             headers={"Content-Disposition": f'attachment; filename="{cert.cn}.p12"'},
+        )
+
+    @router.get("/certs/{serial}/install/apple/profile.mobileconfig")
+    def apple_install_profile(request: Request, serial: str, token: str = ""):
+        """The real delivery for the Apple guided page -- consumes the
+        pending bundle, same as the Android p12 route."""
+        ip = request.client.host if request.client else "unknown"
+        if rate_limit.is_rate_limited(f"bundle-qr:{ip}", max_requests=20, window_seconds=60):
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts — wait a minute and try again.")
+        if auth.verify_android_page_token(deps.secret_key, token) != serial:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "invalid or expired link")
+        session = deps.get_db_session()
+        cert = session.scalar(select(db.Certificate).where(db.Certificate.serial == serial))
+        if cert is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+        bundle = deps.take_pending_bundle(serial)
+        if bundle is None:
+            raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+
+        from app import mobileconfig
+
+        cfg_bytes = mobileconfig.generate_mobileconfig(
+            cn=cert.cn,
+            serial=serial,
+            pkcs12_data=bundle.data,
+            ca_cert=deps.inter_cert,
+            root_cert=deps.root_cert,
+            wifi_ssid=_ssids_for_cert(session, cert),
+            export_password=bundle.password,
+            organization=cert.subsidiary,
+            tls_trusted_server_names=config_module.apple_tls_trusted_server_names(deps.settings),
+        )
+        return Response(
+            content=cfg_bytes,
+            media_type="application/x-apple-as-config",
+            headers={"Content-Disposition": f'attachment; filename="{cert.cn}.mobileconfig"'},
         )
 
     @router.get("/certs/{serial}")
