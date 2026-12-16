@@ -105,6 +105,9 @@ class Settings(BaseSettings):
     smtp_subject: str = "Set up your Topline network access"
     smtp_sender_team: str = "Topline IT"
     smtp_verification_contact: str | None = None
+    # A real reply-to reads more legitimate than a hard noreply@, even if
+    # nobody monitors it closely. Unset means no Reply-To header at all.
+    smtp_reply_to: str | None = None
 
     liveness_token: str | None = None
     # If set, GET /api/live/{liveness_token} returns 200 with no auth —

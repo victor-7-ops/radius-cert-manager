@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<title>Connect to Wi-Fi — {{ cert.cn }}</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff; --fg: #0f172a; --muted: #64748b; --card: #f8fafc;
+    --border: #e2e8f0; --warn-bg: #fef3c7; --warn-fg: #92400e;
+    --accent: #2563eb; --accent-fg: #ffffff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0b1220; --fg: #e5e7eb; --muted: #94a3b8; --card: #111827;
+      --border: #1f2937; --warn-bg: #3f2d05; --warn-fg: #fcd34d;
+      --accent: #3b82f6; --accent-fg: #ffffff;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--fg);
+    font: 17px/1.5 -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 16px; max-width: 480px; margin-inline: auto;
+  }
+  h1 { font-size: 20px; margin: 0 0 4px; }
+  h2 { font-size: 17px; margin: 0 0 10px; }
+  .muted { color: var(--muted); font-size: 15px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px; margin: 16px 0;
+    box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.06);
+  }
+  .warn {
+    background: var(--warn-bg); color: var(--warn-fg);
+    border-radius: 12px; padding: 14px 16px; margin: 0 0 16px;
+    font-weight: 600; font-size: 15px;
+    display: flex; align-items: flex-start; gap: 10px;
+  }
+  .warn .icon { font-size: 18px; line-height: 1; }
+  .btn {
+    display: block; width: 100%; text-align: center; text-decoration: none;
+    padding: 14px; border-radius: 10px; font-weight: 600; font-size: 17px;
+    min-height: 48px; margin: 10px 0; border: none; cursor: pointer;
+  }
+  .btn-primary { background: var(--accent); color: var(--accent-fg); }
+  .btn-primary.done { background: #16a34a; }
+  ol { padding-left: 20px; margin: 8px 0; }
+  li { margin: 6px 0; }
+  .header { display: flex; align-items: center; gap: 10px; margin: 0 0 20px; }
+  .header img { width: 36px; height: 36px; border-radius: 8px; flex: none; }
+  .header strong { font-size: 15px; display: block; }
+  .header small { font-size: 12px; color: var(--muted); }
+  .card h2 { display: flex; align-items: center; gap: 10px; }
+  .step-num {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; border-radius: 50%; background: var(--accent);
+    color: var(--accent-fg); font-size: 14px; font-weight: 700; flex: none;
+  }
+  .footer { text-align: center; color: var(--muted); font-size: 12px; margin: 24px 0 8px; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <img src="/static/logo-icon.png" alt="Topline">
+  <div><strong>Topline</strong><small>Network Access</small></div>
+</div>
+
+<div class="warn">
+  <span class="icon">⚠️</span>
+  <span>Opened this from Teams, Outlook, or another app's built-in browser?
+  Downloads can behave oddly there. Open this link in Chrome or Edge directly.</span>
+</div>
+
+<h1>{{ cert.cn }}</h1>
+<p class="muted">Keep this page open until you're connected. Link expires in {{ page_expires_minutes }} minutes.</p>
+
+<div class="card">
+  <h2><span class="step-num">1</span> Download the setup files</h2>
+  <a class="btn btn-primary" href="/certs/{{ serial }}/install/windows/bundle.zip?token={{ page_token }}" onclick="markDownloaded(this)">💾 Download network setup</a>
+  <p class="muted">One zip — your certificate, Wi-Fi profiles and the Topline CA are all inside it.</p>
+</div>
+
+<div class="card">
+  <h2><span class="step-num">2</span> Run it</h2>
+  <ol>
+    <li>Open the downloaded <strong>.zip</strong> and extract it (right-click &rarr; Extract All).</li>
+    <li>Open the extracted folder and double-click <strong>Install.cmd</strong>.</li>
+    <li>A black window runs for a moment and closes — no admin password needed.</li>
+    <li>Your laptop joins the network automatically — no password to type, no certificate to pick by hand.</li>
+  </ol>
+</div>
+
+<p class="footer">Built by the Topline Innovation Team&trade;</p>
+
+<script>
+function markDownloaded(btn) {
+  btn.classList.add('done');
+  btn.textContent = '✓ Downloaded — extract and run Install.cmd';
+}
+</script>
+
+</body>
+</html>

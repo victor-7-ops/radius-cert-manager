@@ -3,8 +3,8 @@ Hi {{ display_name }},
 This message is from {{ sender_team }}. You're receiving it because of the
 network access rollout your department was told to expect.
 
-The link below installs a certificate on your device so it can join the
-staff Wi-Fi network without a password:
+The link below installs a certificate on your {{ device_noun }} so it can
+join the staff Wi-Fi network without a password:
 
 {{ enroll_url }}
 
@@ -19,4 +19,6 @@ clicking anything.
 {{ sender_team }} will never ask you for your password by email. If a
 message asks you to type it in, that message is not from us.
 
--- {{ sender_team }}
+--
+{{ sender_team }}
+Topline Innovation Team

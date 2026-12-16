@@ -702,7 +702,8 @@ def test_delete_employee_route_deletes_clean_record(app_settings, throwaway_pki,
     assert session2.get(db.Employee, emp.id) is None
 
 
-_APPLE_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"
+_MACOS_UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15"
+_IPHONE_UA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15"
 
 
 def test_smart_install_serves_guided_page_on_apple_user_agent(app_settings, throwaway_pki, monkeypatch):
@@ -722,10 +723,13 @@ def test_smart_install_serves_guided_page_on_apple_user_agent(app_settings, thro
     resp = anon_client.get(
         f"/certs/{cert.serial}/install",
         params={"token": token},
-        headers={"User-Agent": _APPLE_UA},
+        headers={"User-Agent": _MACOS_UA},
     )
     assert resp.status_code == 200
     assert "profile.mobileconfig" in resp.text
+    # macOS-specific instructions, not the iOS "Profile Downloaded" wording
+    assert "System Settings" in resp.text
+    assert "Profile Downloaded" not in resp.text
 
     # page load doesn't consume -- the real download link still works
     import re
@@ -741,7 +745,34 @@ def test_smart_install_serves_guided_page_on_apple_user_agent(app_settings, thro
     assert download_resp2.status_code == 410
 
 
-def test_smart_install_serves_zip_on_windows_user_agent(app_settings, throwaway_pki, monkeypatch):
+def test_smart_install_iphone_gets_ios_instructions_not_macos(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "install-iphone-admin", db.AdminRole.admin)
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+    client.post("/certs/issue", data={"cn": "install-iphone-device", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    cert = session.query(db.Certificate).filter_by(cn="install-iphone-device").one()
+    token = auth.make_bundle_qr_token(app_settings.secret_key, cert.serial)
+
+    anon_client = TestClient(app)
+    resp = anon_client.get(
+        f"/certs/{cert.serial}/install",
+        params={"token": token},
+        headers={"User-Agent": _IPHONE_UA},
+    )
+    assert resp.status_code == 200
+    assert "Profile Downloaded" in resp.text
+    assert "System Settings" not in resp.text
+
+
+_WINDOWS_UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"
+
+
+def test_smart_install_serves_guided_page_on_windows_user_agent(app_settings, throwaway_pki, monkeypatch):
     monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
     _write_throwaway_pki(app_settings, throwaway_pki)
     admin = _seed_admin(app_settings, "install-win-admin", db.AdminRole.admin)
@@ -758,20 +789,70 @@ def test_smart_install_serves_zip_on_windows_user_agent(app_settings, throwaway_
     resp = anon_client.get(
         f"/certs/{cert.serial}/install",
         params={"token": token},
-        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+        headers={"User-Agent": _WINDOWS_UA},
     )
     assert resp.status_code == 200
-    assert resp.headers["content-type"] == "application/zip"
+    assert "install/windows/bundle.zip" in resp.text
+
+    import re
+
+    match = re.search(r'install/windows/bundle\.zip\?token=([^"&]+)', resp.text)
+    assert match
+    download_resp = anon_client.get(f"/certs/{cert.serial}/install/windows/bundle.zip", params={"token": match.group(1)})
+    assert download_resp.status_code == 200
+    assert download_resp.headers["content-type"] == "application/zip"
 
     import zipfile
     import io
 
-    zf = zipfile.ZipFile(io.BytesIO(resp.content))
+    zf = zipfile.ZipFile(io.BytesIO(download_resp.content))
     names = zf.namelist()
     assert any(n.endswith("Install.cmd") for n in names)
     assert any(n.endswith("install.sh") for n in names)
     assert any(n.endswith(".mobileconfig") for n in names)
     assert any(n.endswith(".p12") for n in names)
+
+    # single-use
+    download_resp2 = anon_client.get(f"/certs/{cert.serial}/install/windows/bundle.zip", params={"token": match.group(1)})
+    assert download_resp2.status_code == 410
+
+
+_LINUX_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
+
+
+def test_smart_install_serves_guided_page_on_linux_user_agent(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "install-linux-admin", db.AdminRole.admin)
+
+    app = create_app(app_settings)
+    client = TestClient(app)
+    _login(client, app_settings, admin)
+    client.post("/certs/issue", data={"cn": "install-linux-device", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
+    session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
+    cert = session.query(db.Certificate).filter_by(cn="install-linux-device").one()
+    token = auth.make_bundle_qr_token(app_settings.secret_key, cert.serial)
+
+    anon_client = TestClient(app)
+    resp = anon_client.get(
+        f"/certs/{cert.serial}/install",
+        params={"token": token},
+        headers={"User-Agent": _LINUX_UA},
+    )
+    assert resp.status_code == 200
+    assert "install/linux/bundle.zip" in resp.text
+
+    import re
+
+    match = re.search(r'install/linux/bundle\.zip\?token=([^"&]+)', resp.text)
+    assert match
+    download_resp = anon_client.get(f"/certs/{cert.serial}/install/linux/bundle.zip", params={"token": match.group(1)})
+    assert download_resp.status_code == 200
+    assert download_resp.headers["content-type"] == "application/zip"
+
+    # single-use
+    download_resp2 = anon_client.get(f"/certs/{cert.serial}/install/linux/bundle.zip", params={"token": match.group(1)})
+    assert download_resp2.status_code == 410
 
 
 def test_smart_install_serves_guided_page_on_android_user_agent(app_settings, throwaway_pki, monkeypatch):
@@ -1152,8 +1233,9 @@ def test_android_install_routes_reject_expired_page_token(app_settings, throwawa
 
 
 def test_smart_install_zip_unaffected_by_android_page(app_settings, throwaway_pki, monkeypatch):
-    """Regression guard: adding the Android/Apple guided pages must not
-    change smart_install's existing behavior for Windows/Linux."""
+    """Regression guard: adding the Android/Apple/Windows/Linux guided
+    pages must not change smart_install's existing behavior for the true
+    fallback (anything not recognized as iOS/macOS/Android/Windows/Linux)."""
     monkeypatch.setattr(crl_push, "push_crl", lambda *a, **k: crl_push.PushResult(ok=True, detail="stubbed"))
     _write_throwaway_pki(app_settings, throwaway_pki)
     admin = _seed_admin(app_settings, "android-regress-admin", db.AdminRole.admin)
@@ -1161,16 +1243,16 @@ def test_smart_install_zip_unaffected_by_android_page(app_settings, throwaway_pk
     app = create_app(app_settings)
     client = TestClient(app)
     _login(client, app_settings, admin)
-    client.post("/certs/issue", data={"cn": "android-regress-win", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
+    client.post("/certs/issue", data={"cn": "android-regress-other", "request_id": str(uuid.uuid4()), "device_id": create_test_device(app_settings)})
     session = db.make_session_factory(db.make_engine(str(app_settings.db_path)))()
-    cert = session.query(db.Certificate).filter_by(cn="android-regress-win").one()
+    cert = session.query(db.Certificate).filter_by(cn="android-regress-other").one()
     token = auth.make_bundle_qr_token(app_settings.secret_key, cert.serial)
 
     anon_client = TestClient(app)
     resp = anon_client.get(
         f"/certs/{cert.serial}/install",
         params={"token": token},
-        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
+        headers={"User-Agent": "Mozilla/5.0 (CrOS x86_64 1)"},
     )
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "application/zip"

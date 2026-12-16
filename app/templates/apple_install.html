@@ -42,36 +42,75 @@
     min-height: 48px; margin: 10px 0; border: none; cursor: pointer;
   }
   .btn-primary { background: var(--accent); color: var(--accent-fg); }
+  .btn-primary.done { background: #16a34a; }
   ol { padding-left: 20px; margin: 8px 0; }
   li { margin: 6px 0; }
   strong.name { font-weight: 700; }
+  .card { box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.06); }
+  .header { display: flex; align-items: center; gap: 10px; margin: 0 0 20px; }
+  .header img { width: 36px; height: 36px; border-radius: 8px; flex: none; }
+  .header strong { font-size: 15px; display: block; }
+  .header small { font-size: 12px; color: var(--muted); }
+  .card h2 { display: flex; align-items: center; gap: 10px; }
+  .step-num {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; border-radius: 50%; background: var(--accent);
+    color: var(--accent-fg); font-size: 14px; font-weight: 700; flex: none;
+  }
+  .warn { display: flex; align-items: flex-start; gap: 10px; }
+  .warn .icon { font-size: 18px; line-height: 1; }
+  .footer { text-align: center; color: var(--muted); font-size: 12px; margin: 24px 0 8px; }
 </style>
 </head>
 <body>
 
+<div class="header">
+  <img src="/static/logo-icon.png" alt="Topline">
+  <div><strong>Topline</strong><small>Network Access <small>Network Access</small>mdash; built by the Innovation Team<small>Network Access</small>trade;</small></div>
+</div>
+
 <div class="warn">
-  Opened this from Messenger, Viber, or another chat app? Downloads silently
-  fail there. Tap the menu (&#8942;) and choose "Open in Safari" first.
+  <span class="icon">⚠️</span>
+  <span>Opened this from Messenger, Viber, or another chat app? Downloads silently
+  fail there. Tap the menu (&#8942;) and choose "Open in Safari" first.</span>
 </div>
 
 <h1>{{ cert.cn }}</h1>
 <p class="muted">Keep this page open until you're connected. Link expires in {{ page_expires_minutes }} minutes.</p>
 
 <div class="card">
-  <h2>Step 1 — Download the profile</h2>
-  <a class="btn btn-primary" href="/certs/{{ serial }}/install/apple/profile.mobileconfig?token={{ page_token }}">Download network profile</a>
+  <h2><span class="step-num">1</span> Download the profile</h2>
+  <a class="btn btn-primary" id="dl-btn" href="/certs/{{ serial }}/install/apple/profile.mobileconfig?token={{ page_token }}" onclick="markDownloaded(this)">📲 Download network profile</a>
   <p class="muted">One file — your network, your certificate and the Topline CA are all inside it.</p>
 </div>
 
 <div class="card">
-  <h2>Step 2 — Install it</h2>
+  <h2><span class="step-num">2</span> Install it</h2>
+  {% if is_macos %}
+  <ol>
+    <li>Open the downloaded file from your <strong>Downloads</strong> folder (or the download bar).</li>
+    <li>Open <strong>System Settings &rarr; Privacy &amp; Security &rarr; Profiles</strong>, double-click the profile.</li>
+    <li>Click <strong>Install</strong>, enter your Mac password when asked.</li>
+    <li>Click <strong>Install</strong> again to confirm. Your Mac joins the network automatically — no password to type, no certificate to pick by hand.</li>
+  </ol>
+  {% else %}
   <ol>
     <li>Open <strong>Settings</strong> — you'll see "Profile Downloaded" at the top. Tap it.</li>
     <li>Tap <strong>Install</strong> (top right), enter your device passcode.</li>
     <li>Tap <strong>Install</strong> again, then <strong>Install</strong> once more on the warning screen.</li>
     <li>Tap <strong>Done</strong>. Your device joins the network automatically — no password to type, no certificate to pick by hand.</li>
   </ol>
+  {% endif %}
 </div>
+
+<p class="footer">Built by the Topline Innovation Team&trade;</p>
+
+<script>
+function markDownloaded(btn) {
+  btn.classList.add('done');
+  btn.textContent = '✓ Downloaded — continue to Settings';
+}
+</script>
 
 </body>
 </html>

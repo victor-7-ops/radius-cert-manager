@@ -42,6 +42,21 @@
     min-height: 48px; margin: 10px 0; border: none; cursor: pointer;
   }
   .btn-primary { background: var(--accent); color: var(--accent-fg); }
+  .btn-primary.done { background: #16a34a; }
+  .card { box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.06); }
+  .header { display: flex; align-items: center; gap: 10px; margin: 0 0 20px; }
+  .header img { width: 36px; height: 36px; border-radius: 8px; flex: none; }
+  .header strong { font-size: 15px; display: block; }
+  .header small { font-size: 12px; color: var(--muted); }
+  .card h2 { display: flex; align-items: center; gap: 10px; }
+  .step-num {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 26px; height: 26px; border-radius: 50%; background: var(--accent);
+    color: var(--accent-fg); font-size: 14px; font-weight: 700; flex: none;
+  }
+  .warn { display: flex; align-items: flex-start; gap: 10px; }
+  .warn .icon { font-size: 18px; line-height: 1; }
+  .footer { text-align: center; color: var(--muted); font-size: 12px; margin: 24px 0 8px; }
   table { width: 100%; border-collapse: collapse; margin: 10px 0; }
   td { padding: 8px 0; border-bottom: 1px solid var(--border); vertical-align: top; }
   td:first-child { color: var(--muted); width: 40%; padding-right: 10px; }
@@ -63,9 +78,15 @@
 </head>
 <body>
 
+<div class="header">
+  <img src="/static/logo-icon.png" alt="Topline">
+  <div><strong>Topline</strong><small>Network Access <small>Network Access</small>mdash; built by the Innovation Team<small>Network Access</small>trade;</small></div>
+</div>
+
 <div class="warn">
-  Opened this from Messenger, Viber, or another chat app? Downloads silently
-  fail there. Tap the menu (&#8942;) and choose "Open in Chrome" first.
+  <span class="icon">⚠️</span>
+  <span>Opened this from Messenger, Viber, or another chat app? Downloads silently
+  fail there. Tap the menu (&#8942;) and choose "Open in Chrome" first.</span>
 </div>
 
 <h1>{{ cert.cn }}</h1>
@@ -76,8 +97,8 @@
      if that handset test comes back positive -- everything else on the
      page still works unchanged. -->
 <div class="card">
-  <h2>Step 1 — Install the network certificate</h2>
-  <a class="btn btn-primary" href="/certs/{{ serial }}/install/android/ca.crt?token={{ page_token }}">Download certificate</a>
+  <h2><span class="step-num">1</span> Step 1 — Install the network certificate</h2>
+  <a class="btn btn-primary" href="/certs/{{ serial }}/install/android/ca.crt?token={{ page_token }}" onclick="markDownloaded(this, 'Certificate downloaded')">Download certificate</a>
   <p class="muted">
     Then: Settings &rarr; Security &rarr; Encryption &amp; credentials &rarr; Install a certificate &rarr; Wi-Fi certificate.
     Name it <strong>Topline Network</strong>.
@@ -90,8 +111,8 @@
 </div>
 
 <div class="card">
-  <h2>Step 2 — Install your certificate</h2>
-  <a class="btn btn-primary" href="/certs/{{ serial }}/install/android/cert.p12?token={{ page_token }}">Download your certificate</a>
+  <h2><span class="step-num">2</span> Step 2 — Install your certificate</h2>
+  <a class="btn btn-primary" href="/certs/{{ serial }}/install/android/cert.p12?token={{ page_token }}" onclick="markDownloaded(this, 'Certificate downloaded')">Download your certificate</a>
   <p class="muted">Same menu as step 1, choose "User certificate" instead. Name it <strong>Topline Me</strong>. You'll be asked for this password:</p>
   <div class="copyrow">
     <input id="pw" type="text" readonly value="{{ export_password }}">
@@ -101,7 +122,7 @@
 
 {% for ssid in ssids %}
 <div class="card">
-  <h2>Step 3 — Add the network{% if ssids|length > 1 %} ({{ ssid }}){% endif %}</h2>
+  <h2><span class="step-num">3</span> Step 3 — Add the network{% if ssids|length > 1 %} ({{ ssid }}){% endif %}</h2>
   {% if ssids|length > 1 %}<p class="muted">You have more than one office network to add. Repeat this step for each.</p>{% endif %}
   <table>
     <tr><td>Network name</td><td class="mono">{{ ssid }}</td></tr>
@@ -130,7 +151,13 @@
 </div>
 {% endfor %}
 
+<p class="footer">Built by the Topline Innovation Team&trade;</p>
+
 <script>
+function markDownloaded(btn, label) {
+  btn.classList.add('done');
+  btn.textContent = '✓ ' + label;
+}
 function fallbackSelect(el) {
   el.focus();
   el.select();

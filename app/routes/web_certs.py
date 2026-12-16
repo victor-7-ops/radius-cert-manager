@@ -801,8 +801,11 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
 
         ua = (request.headers.get("user-agent") or "").lower()
-        is_apple = any(tok in ua for tok in ("iphone", "ipad", "macintosh", "mac os x"))
+        is_macos = "macintosh" in ua or "mac os x" in ua
+        is_apple = is_macos or "iphone" in ua or "ipad" in ua
         is_android = "android" in ua
+        is_windows = "windows" in ua
+        is_linux = "linux" in ua and not is_android
         if is_android:
             # Android has no equivalent of Apple's .mobileconfig -- this
             # renders the guided page (Round 13 F) instead of a bare .p12.
@@ -838,6 +841,43 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             return templates.TemplateResponse(
                 request,
                 "apple_install.html",
+                {
+                    "cert": cert,
+                    "serial": serial,
+                    "page_token": page_token,
+                    "is_macos": is_macos,
+                    "page_expires_minutes": auth.ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS // 60,
+                },
+            )
+
+        if is_windows:
+            # Same guided-page shape as Apple/Android: a short page naming
+            # what the zip's Install.cmd actually does, PEEK only -- its
+            # own bundle.zip link is what actually consumes.
+            if not deps.peek_pending_bundle(serial):
+                raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+            page_token = auth.make_android_page_token(deps.secret_key, serial)
+            return templates.TemplateResponse(
+                request,
+                "windows_install.html",
+                {
+                    "cert": cert,
+                    "serial": serial,
+                    "page_token": page_token,
+                    "page_expires_minutes": auth.ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS // 60,
+                },
+            )
+
+        if is_linux:
+            # Same guided-page shape as Windows: a short page naming what
+            # install.sh actually does, PEEK only -- its own bundle.zip
+            # link is what actually consumes.
+            if not deps.peek_pending_bundle(serial):
+                raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+            page_token = auth.make_android_page_token(deps.secret_key, serial)
+            return templates.TemplateResponse(
+                request,
+                "linux_install.html",
                 {
                     "cert": cert,
                     "serial": serial,
@@ -975,6 +1015,54 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
             content=cfg_bytes,
             media_type="application/x-apple-as-config",
             headers={"Content-Disposition": f'attachment; filename="{cert.cn}.mobileconfig"'},
+        )
+
+    @router.get("/certs/{serial}/install/windows/bundle.zip")
+    def windows_install_bundle(request: Request, serial: str, token: str = ""):
+        """The real delivery for the Windows guided page -- consumes the
+        pending bundle, same zip as the generic fallback path."""
+        ip = request.client.host if request.client else "unknown"
+        if rate_limit.is_rate_limited(f"bundle-qr:{ip}", max_requests=20, window_seconds=60):
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts — wait a minute and try again.")
+        if auth.verify_android_page_token(deps.secret_key, token) != serial:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "invalid or expired link")
+        session = deps.get_db_session()
+        cert = session.scalar(select(db.Certificate).where(db.Certificate.serial == serial))
+        if cert is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+        bundle = deps.take_pending_bundle(serial)
+        if bundle is None:
+            raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+
+        zip_bytes, folder_name = _build_onboard_zip(cert, bundle, session)
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{folder_name}.zip"'},
+        )
+
+    @router.get("/certs/{serial}/install/linux/bundle.zip")
+    def linux_install_bundle(request: Request, serial: str, token: str = ""):
+        """The real delivery for the Linux guided page -- consumes the
+        pending bundle, same zip as the generic fallback path."""
+        ip = request.client.host if request.client else "unknown"
+        if rate_limit.is_rate_limited(f"bundle-qr:{ip}", max_requests=20, window_seconds=60):
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts — wait a minute and try again.")
+        if auth.verify_android_page_token(deps.secret_key, token) != serial:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "invalid or expired link")
+        session = deps.get_db_session()
+        cert = session.scalar(select(db.Certificate).where(db.Certificate.serial == serial))
+        if cert is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
+        bundle = deps.take_pending_bundle(serial)
+        if bundle is None:
+            raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+
+        zip_bytes, folder_name = _build_onboard_zip(cert, bundle, session)
+        return Response(
+            content=zip_bytes,
+            media_type="application/zip",
+            headers={"Content-Disposition": f'attachment; filename="{folder_name}.zip"'},
         )
 
     @router.get("/certs/{serial}")

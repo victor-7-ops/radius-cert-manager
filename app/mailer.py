@@ -49,6 +49,7 @@ def _format_expiry(dt: datetime.datetime) -> str:
 
 def render_enrollment_email(
     settings: Settings, display_name: str, enroll_url: str, expires_at: datetime.datetime,
+    device_type: str | None = None,
 ) -> str:
     template = _env.get_template("email_enrollment.txt")
     return template.render(
@@ -57,11 +58,17 @@ def render_enrollment_email(
         enroll_url=enroll_url,
         expires_at=_format_expiry(expires_at),
         verification_contact=settings.smtp_verification_contact,
+        # Device category only (phone/laptop), never a serial, model or
+        # MAC -- same "no identifiers" line as the rest of this module,
+        # just enough to make the message read as expected rather than
+        # generic.
+        device_noun=(device_type or "device").lower(),
     )
 
 
 def send_enrollment_email(
     settings: Settings, to_address: str, display_name: str, enroll_url: str, expires_at: datetime.datetime,
+    device_type: str | None = None,
 ) -> bool:
     """Returns True if a send was attempted and didn't raise, False if
     SMTP isn't configured. Never raises -- a failed send is logged and
@@ -72,8 +79,10 @@ def send_enrollment_email(
     message = EmailMessage()
     message["Subject"] = settings.smtp_subject
     message["From"] = settings.smtp_from
+    if settings.smtp_reply_to:
+        message["Reply-To"] = settings.smtp_reply_to
     message["To"] = to_address
-    message.set_content(render_enrollment_email(settings, display_name, enroll_url, expires_at))
+    message.set_content(render_enrollment_email(settings, display_name, enroll_url, expires_at, device_type))
 
     try:
         with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=10) as smtp:
