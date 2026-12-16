@@ -17,6 +17,11 @@ services:
       - no-new-privileges:true
     ports:
       - "127.0.0.1:8443:8443"
+      # LAN bind so fr1/fr2's site-agent can reach the hub directly for
+      # check-ins, CRL pulls and cert renewals without depending on the
+      # internet/cloudflared tunnel being up. Public traffic still only
+      # ever reaches the loopback bind above, via the tunnel.
+      - "192.168.13.73:8443:8443"
     volumes:
       - /srv/data/certmanager:/data
     labels:
