@@ -75,7 +75,7 @@ def test_token_hashed_at_rest_plaintext_nowhere_in_db(session, tmp_path):
 
     row = db.find_enrollment_token(session, token)
     assert token not in row.token_hash
-    assert auth.verify_password(token, row.token_hash)
+    assert row.token_hash == db._enrollment_token_lookup_hash(token)
 
 
 def test_already_consumed_token_cannot_be_consumed_again(session):

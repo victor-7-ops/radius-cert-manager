@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime
 import enum
+import hashlib
 import threading
 import uuid
 
@@ -443,8 +444,9 @@ class EnrollmentToken(Base):
     gate in front of the existing QR/install flow (app/routes/web_certs.py).
     A clicked link proves control of a mailbox and nothing more -- see
     deploy/W3-SELF-SERVICE-ENROLLMENT-DESIGN.md's identity-assurance note
-    and GET /enroll/{token}'s own docstring. Token is stored hashed, same
-    primitive as Site.auth_token_hash (app/auth.hash_password)."""
+    and GET /enroll/{token}'s own docstring. token_hash is a SHA-256
+    digest, not Site.auth_token_hash's bcrypt -- see
+    _enrollment_token_lookup_hash for why."""
 
     __tablename__ = "enrollment_tokens"
 
@@ -1083,15 +1085,22 @@ def audit(
 ENROLLMENT_TOKEN_EXPIRES_DAYS = 7
 
 
+def _enrollment_token_lookup_hash(token: str) -> str:
+    """SHA-256, not a password hasher: the token itself is a 32-byte
+    secrets.token_urlsafe value, already far higher entropy than bcrypt's
+    stretching exists to defend against. A plain digest is indexable --
+    find_enrollment_token below does an equality lookup instead of
+    bcrypt-verifying every row in the table on every click."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def create_enrollment_token(session: Session, employee_id: str, cert_serial: str) -> str:
-    """Returns the plaintext token -- shown/sent once, never stored. Reuses
-    app.auth's password hasher, same primitive as Site.auth_token_hash."""
+    """Returns the plaintext token -- shown/sent once, never stored."""
     import secrets as _secrets
-    from app import auth as _auth
 
     token = _secrets.token_urlsafe(32)
     record = EnrollmentToken(
-        token_hash=_auth.hash_password(token),
+        token_hash=_enrollment_token_lookup_hash(token),
         employee_id=employee_id,
         cert_serial=cert_serial,
         expires_at=_now() + datetime.timedelta(days=ENROLLMENT_TOKEN_EXPIRES_DAYS),
@@ -1102,15 +1111,13 @@ def create_enrollment_token(session: Session, employee_id: str, cert_serial: str
 
 
 def find_enrollment_token(session: Session, candidate: str) -> EnrollmentToken | None:
-    """O(active enrollment tokens) scan, same tradeoff as site_auth.require_site
-    -- hashed tokens aren't indexable. Scans ALL tokens (not just valid ones)
-    so the caller can distinguish not_found from expired/revoked/consumed."""
-    from app import auth as _auth
-
-    for row in session.scalars(select(EnrollmentToken)):
-        if _auth.verify_password(candidate, row.token_hash):
-            return row
-    return None
+    """Indexed equality lookup on token_hash's SHA-256 digest -- O(1), not
+    a scan. Matches any row regardless of its validity (not just valid
+    ones) so the caller can distinguish not_found from
+    expired/revoked/consumed."""
+    return session.scalar(
+        select(EnrollmentToken).where(EnrollmentToken.token_hash == _enrollment_token_lookup_hash(candidate))
+    )
 
 
 def try_consume_enrollment_token(session: Session, token_id: str) -> bool:
