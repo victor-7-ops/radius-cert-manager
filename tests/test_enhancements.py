@@ -740,9 +740,13 @@ def test_smart_install_serves_guided_page_on_apple_user_agent(app_settings, thro
     assert download_resp.status_code == 200
     assert download_resp.headers["content-type"] == "application/x-apple-as-config"
 
-    # single-use: a second download attempt is gone
+    # retries allowed (ANDROID_P12_MAX_ATTEMPTS=3) before it actually 410s
     download_resp2 = anon_client.get(f"/certs/{cert.serial}/install/apple/profile.mobileconfig", params={"token": match.group(1)})
-    assert download_resp2.status_code == 410
+    assert download_resp2.status_code == 200
+    download_resp3 = anon_client.get(f"/certs/{cert.serial}/install/apple/profile.mobileconfig", params={"token": match.group(1)})
+    assert download_resp3.status_code == 200
+    download_resp4 = anon_client.get(f"/certs/{cert.serial}/install/apple/profile.mobileconfig", params={"token": match.group(1)})
+    assert download_resp4.status_code == 410
 
 
 def test_smart_install_iphone_gets_ios_instructions_not_macos(app_settings, throwaway_pki, monkeypatch):
@@ -812,9 +816,13 @@ def test_smart_install_serves_guided_page_on_windows_user_agent(app_settings, th
     assert any(n.endswith(".mobileconfig") for n in names)
     assert any(n.endswith(".p12") for n in names)
 
-    # single-use
+    # retries allowed (ANDROID_P12_MAX_ATTEMPTS=3) before it actually 410s
     download_resp2 = anon_client.get(f"/certs/{cert.serial}/install/windows/bundle.zip", params={"token": match.group(1)})
-    assert download_resp2.status_code == 410
+    assert download_resp2.status_code == 200
+    download_resp3 = anon_client.get(f"/certs/{cert.serial}/install/windows/bundle.zip", params={"token": match.group(1)})
+    assert download_resp3.status_code == 200
+    download_resp4 = anon_client.get(f"/certs/{cert.serial}/install/windows/bundle.zip", params={"token": match.group(1)})
+    assert download_resp4.status_code == 410
 
 
 _LINUX_UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36"
@@ -850,9 +858,13 @@ def test_smart_install_serves_guided_page_on_linux_user_agent(app_settings, thro
     assert download_resp.status_code == 200
     assert download_resp.headers["content-type"] == "application/zip"
 
-    # single-use
+    # retries allowed (ANDROID_P12_MAX_ATTEMPTS=3) before it actually 410s
     download_resp2 = anon_client.get(f"/certs/{cert.serial}/install/linux/bundle.zip", params={"token": match.group(1)})
-    assert download_resp2.status_code == 410
+    assert download_resp2.status_code == 200
+    download_resp3 = anon_client.get(f"/certs/{cert.serial}/install/linux/bundle.zip", params={"token": match.group(1)})
+    assert download_resp3.status_code == 200
+    download_resp4 = anon_client.get(f"/certs/{cert.serial}/install/linux/bundle.zip", params={"token": match.group(1)})
+    assert download_resp4.status_code == 410
 
 
 def test_smart_install_serves_guided_page_on_android_user_agent(app_settings, throwaway_pki, monkeypatch):

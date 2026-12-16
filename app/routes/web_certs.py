@@ -983,8 +983,11 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
 
     @router.get("/certs/{serial}/install/apple/profile.mobileconfig")
     def apple_install_profile(request: Request, serial: str, token: str = ""):
-        """The real delivery for the Apple guided page -- consumes the
-        pending bundle, same as the Android p12 route."""
+        """The real delivery for the Apple guided page -- allows a few
+        retries before actually consuming (deps.take_android_p12 is
+        generic despite the name; same reasoning as the Android route:
+        a fumbled download shouldn't 410 someone out of their own
+        enrollment link)."""
         ip = request.client.host if request.client else "unknown"
         if rate_limit.is_rate_limited(f"bundle-qr:{ip}", max_requests=20, window_seconds=60):
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts — wait a minute and try again.")
@@ -994,7 +997,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         cert = session.scalar(select(db.Certificate).where(db.Certificate.serial == serial))
         if cert is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
-        bundle = deps.take_pending_bundle(serial)
+        bundle = deps.take_android_p12(serial)
         if bundle is None:
             raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
 
@@ -1019,8 +1022,8 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
 
     @router.get("/certs/{serial}/install/windows/bundle.zip")
     def windows_install_bundle(request: Request, serial: str, token: str = ""):
-        """The real delivery for the Windows guided page -- consumes the
-        pending bundle, same zip as the generic fallback path."""
+        """The real delivery for the Windows guided page -- allows a few
+        retries before actually consuming, same reasoning as Apple/Android."""
         ip = request.client.host if request.client else "unknown"
         if rate_limit.is_rate_limited(f"bundle-qr:{ip}", max_requests=20, window_seconds=60):
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts — wait a minute and try again.")
@@ -1030,7 +1033,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         cert = session.scalar(select(db.Certificate).where(db.Certificate.serial == serial))
         if cert is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
-        bundle = deps.take_pending_bundle(serial)
+        bundle = deps.take_android_p12(serial)
         if bundle is None:
             raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
 
@@ -1043,8 +1046,8 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
 
     @router.get("/certs/{serial}/install/linux/bundle.zip")
     def linux_install_bundle(request: Request, serial: str, token: str = ""):
-        """The real delivery for the Linux guided page -- consumes the
-        pending bundle, same zip as the generic fallback path."""
+        """The real delivery for the Linux guided page -- allows a few
+        retries before actually consuming, same reasoning as Apple/Android."""
         ip = request.client.host if request.client else "unknown"
         if rate_limit.is_rate_limited(f"bundle-qr:{ip}", max_requests=20, window_seconds=60):
             raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many attempts — wait a minute and try again.")
@@ -1054,7 +1057,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         cert = session.scalar(select(db.Certificate).where(db.Certificate.serial == serial))
         if cert is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "not found")
-        bundle = deps.take_pending_bundle(serial)
+        bundle = deps.take_android_p12(serial)
         if bundle is None:
             raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
 
