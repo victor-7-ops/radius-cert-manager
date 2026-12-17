@@ -1094,8 +1094,15 @@ def _enrollment_token_lookup_hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def create_enrollment_token(session: Session, employee_id: str, cert_serial: str) -> str:
-    """Returns the plaintext token -- shown/sent once, never stored."""
+def create_enrollment_token(
+    session: Session, employee_id: str, cert_serial: str, expires_in: datetime.timedelta | None = None,
+) -> str:
+    """Returns the plaintext token -- shown/sent once, never stored.
+
+    expires_in overrides the default multi-day email-link lifetime --
+    used for the Topline Connect app handoff link (Round 19), which is
+    minted fresh each time the guided Android page renders rather than
+    carrying the original (already-consumed) email token forward."""
     import secrets as _secrets
 
     token = _secrets.token_urlsafe(32)
@@ -1103,7 +1110,7 @@ def create_enrollment_token(session: Session, employee_id: str, cert_serial: str
         token_hash=_enrollment_token_lookup_hash(token),
         employee_id=employee_id,
         cert_serial=cert_serial,
-        expires_at=_now() + datetime.timedelta(days=ENROLLMENT_TOKEN_EXPIRES_DAYS),
+        expires_at=_now() + (expires_in or datetime.timedelta(days=ENROLLMENT_TOKEN_EXPIRES_DAYS)),
     )
     session.add(record)
     session.commit()

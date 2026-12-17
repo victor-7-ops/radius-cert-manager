@@ -122,3 +122,20 @@ def test_unknown_token_is_not_found(app_settings, throwaway_pki, monkeypatch):
     anon = TestClient(app, follow_redirects=False)
     resp = anon.get("/enroll/not-a-real-token")
     assert resp.status_code == 404
+
+
+def test_connect_app_link_redirects_to_enroll(app_settings, throwaway_pki, monkeypatch):
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    admin = _seed_admin(app_settings, "enroll-admin-5")
+    app = create_app(app_settings)
+    client = TestClient(app, follow_redirects=False)
+    from tests.conftest import login_as
+    login_as(client, app_settings, admin)
+
+    cert, session = _issue_cert(app_settings, client, "enroll-device-5", monkeypatch, crl_push)
+    token = db.create_enrollment_token(session, cert.employee_id, cert.serial)
+
+    anon = TestClient(app, follow_redirects=False)
+    resp = anon.get(f"/connect/{token}")
+    assert resp.status_code == 303
+    assert resp.headers["location"] == f"/enroll/{token}"

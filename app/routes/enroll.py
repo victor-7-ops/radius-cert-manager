@@ -69,6 +69,17 @@ def get_router(deps) -> APIRouter:
         qr_token = auth.make_bundle_qr_token(deps.secret_key, row.cert_serial)
         return RedirectResponse(f"/certs/{row.cert_serial}/install?token={qr_token}", status_code=303)
 
+    @router.get("/connect/{token}")
+    def connect_app_link(token: str):
+        """Topline Connect's own App Link path (Round 19). When the app is
+        installed and its App Link is verified, Android intercepts this
+        URL before it ever reaches a browser. This handler exists for
+        everyone else: no app installed, verification not yet accepted,
+        or a desktop browser. It just hands off to the normal browser
+        enrollment flow at GET /enroll/{token} -- same token, no double
+        validation here, nothing consumed by this redirect itself."""
+        return RedirectResponse(f"/enroll/{token}", status_code=303)
+
     def _load_valid_token_row(session, token: str, ip: str, ua: str | None, outcome_prefix: str) -> db.EnrollmentToken:
         """Shared validation for the app's own path -- same checks as the
         browser flow above, but the caller decides whether to consume."""

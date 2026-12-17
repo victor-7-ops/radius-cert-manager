@@ -39,6 +39,21 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
     def _ssids_for_cert(session, cert: db.Certificate) -> list[str]:
         return h.ssids_for_cert(deps, session, cert)
 
+    def _app_connect_url(session, cert: db.Certificate) -> str | None:
+        """Mints a fresh, short-lived enrollment token for the Topline
+        Connect app fallback button on the guided Android page (Round 19).
+        The original email token is already consumed by the time this
+        page renders, so the button needs its own live token -- same
+        EnrollmentToken table/scheme, not a new token type, 10 minutes to
+        match the guided page's own expiry. None if the cert has no
+        employee on file (manually-issued test certs, for example)."""
+        if not cert.employee_id:
+            return None
+        token = db.create_enrollment_token(
+            session, cert.employee_id, cert.serial, expires_in=datetime.timedelta(minutes=10),
+        )
+        return f"/connect/{token}"
+
     def _cert_filter_stmt(q, status, employee, subsidiary, admin=None):
         """Shared by the list page and the CSV export so the two can
         never silently drift apart on what a filter means."""
@@ -804,6 +819,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
                     "server_name_suffix": deps.settings.server_name_suffix,
                     "page_expires_minutes": auth.ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS // 60,
                     "export_password": deps.peek_pending_password(serial) or "",
+                    "connect_url": _app_connect_url(session, cert),
                 },
             )
 
@@ -910,6 +926,7 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
                 "ssids": _ssids_for_cert(session, cert),
                 "server_name_suffix": deps.settings.server_name_suffix,
                 "page_expires_minutes": auth.ANDROID_PAGE_TOKEN_MAX_AGE_SECONDS // 60,
+                "connect_url": _app_connect_url(session, cert),
             },
         )
 

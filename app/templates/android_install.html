@@ -156,8 +156,14 @@
   <p class="muted">Some phones (certain Samsung models included) won't show the installed
   certificate in the Wi-Fi screen above no matter what you try. If that's happening to you,
   the Topline Connect app does this setup for you automatically — no menus to find.</p>
-  <button class="btn btn-primary" type="button" disabled style="opacity:.5; cursor:not-allowed;">Install Topline Connect — coming soon</button>
-  <p class="muted">Not available yet. If steps 1–3 above aren't working, contact Topline IT for now.</p>
+  {% if connect_url %}
+  <a class="btn btn-primary" href="{{ connect_url }}">Install Topline Connect</a>
+  <p class="muted">If the app is already installed, this opens it directly. Otherwise, contact
+  Topline IT for the install file — this app isn't distributed through an app store.</p>
+  {% else %}
+  <button class="btn btn-primary" type="button" disabled style="opacity:.5; cursor:not-allowed;">Install Topline Connect — unavailable</button>
+  <p class="muted">This certificate has no employee record on file. Contact Topline IT for now.</p>
+  {% endif %}
 </div>
 
 <p class="footer">Built by the Topline Innovation Team&trade;</p>
