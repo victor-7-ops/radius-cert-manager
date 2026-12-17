@@ -26,6 +26,7 @@ _EXEMPT = {
     ("POST", "/api/site/checkin"),
     ("POST", "/api/site/server-cert/renew"),
     ("POST", "/api/site/network-policy/ack"),
+    ("POST", "/enroll/app/{token}/confirm"),
     ("POST", "/auth/login"),
     ("POST", "/auth/logout"),
     ("POST", auth.PASSWORD_CHANGE_PATH),

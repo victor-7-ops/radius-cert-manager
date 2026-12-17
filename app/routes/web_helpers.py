@@ -132,6 +132,34 @@ def require_unscoped(admin: db.Admin, detail: str) -> None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail)
 
 
+def ssids_for_cert(deps, session: Session, cert: db.Certificate) -> list[str]:
+    """Every distinct AP name this device could actually need to
+    connect to: one per site its subsidiary is authorized at
+    (db.SiteSubsidiary), falling back to the global default for a
+    site with no SSID of its own set. A site's wifi_ssid may itself
+    be a comma-separated list (e.g. one name per floor) -- expand
+    those too, don't treat the whole string as one SSID. A device
+    whose subsidiary isn't tied to any site yet just gets the
+    global default -- "automatically install to any AP available"
+    means every site it can reach, not a guess at which one it'll
+    be near. Shared between the guided web pages and the Topline
+    Connect app endpoint so the two never answer this differently."""
+    default_ssid = getattr(deps.settings, "wifi_ssid", "Corporate-WiFi")
+    if not cert.subsidiary_id:
+        return [default_ssid]
+    site_ids = session.scalars(
+        select(db.SiteSubsidiary.site_id).where(db.SiteSubsidiary.subsidiary_id == cert.subsidiary_id)
+    ).all()
+    if not site_ids:
+        return [default_ssid]
+    sites = session.scalars(select(db.Site).where(db.Site.id.in_(site_ids), db.Site.is_active.is_(True))).all()
+    ssids: set[str] = set()
+    for site in sites:
+        names = [n.strip() for n in (site.wifi_ssid or "").split(",") if n.strip()]
+        ssids.update(names or [default_ssid])
+    return sorted(ssids) or [default_ssid]
+
+
 _ANDROID_VERSION_RE = re.compile(r"android[ /]+(\d+)")
 
 
