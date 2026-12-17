@@ -204,6 +204,50 @@ def extract_certificate_identity(cert: x509.Certificate) -> tuple[str, str | Non
 class Pkcs12Bundle:
     data: bytes
     password: str
+    # Android pre-12 needs the legacy SHA1/3DES PBE profile to import the
+    # private key at all; Android 12+ silently drops the private key on
+    # that same profile and needs the modern AES one instead (confirmed
+    # live, 17 Dec 2026 -- cert installs fine either way, but the wrong
+    # profile leaves Wi-Fi's User certificate picker empty with no error).
+    # There is no single encoding both accept, so both are built once at
+    # issuance and the Android download route picks by parsed OS version.
+    legacy_data: bytes | None = None
+
+
+def _build_pkcs12_data(
+    cn: str,
+    private_key: CertificateIssuerPrivateKeyTypes,
+    cert: x509.Certificate,
+    chain: list[x509.Certificate],
+    password: str,
+    legacy: bool,
+) -> bytes:
+    if legacy:
+        encryption = (
+            serialization.PrivateFormat.PKCS12.encryption_builder()
+            .kdf_rounds(50000)
+            .key_cert_algorithm(pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC)
+            .hmac_hash(hashes.SHA1())
+            .build(password.encode())
+        )
+    else:
+        try:
+            encryption = serialization.BestAvailableEncryption(password.encode())
+        except Exception:
+            encryption = (
+                serialization.PrivateFormat.PKCS12.encryption_builder()
+                .kdf_rounds(50000)
+                .key_cert_algorithm(pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC)
+                .hmac_hash(hashes.SHA1())
+                .build(password.encode())
+            )
+    return pkcs12.serialize_key_and_certificates(
+        name=cn.encode(),
+        key=private_key,
+        cert=cert,
+        cas=chain,
+        encryption_algorithm=encryption,
+    )
 
 
 def build_pkcs12(
@@ -215,28 +259,9 @@ def build_pkcs12(
 ) -> Pkcs12Bundle:
     if password is None:
         password = secrets.token_urlsafe(18)
-    # cryptography's modern PKCS12 default (AES) may be rejected by older
-    # Android/Windows supplicants (handoff §5.1). Use the legacy
-    # RC2/3DES-compatible profile when available; fall back to the modern
-    # default otherwise, and flag it so device-compat testing catches it.
-    try:
-        encryption = (
-            serialization.PrivateFormat.PKCS12.encryption_builder()
-            .kdf_rounds(50000)
-            .key_cert_algorithm(pkcs12.PBES.PBESv1SHA1And3KeyTripleDESCBC)
-            .hmac_hash(hashes.SHA1())
-            .build(password.encode())
-        )
-    except Exception:
-        encryption = serialization.BestAvailableEncryption(password.encode())
-    data = pkcs12.serialize_key_and_certificates(
-        name=cn.encode(),
-        key=private_key,
-        cert=cert,
-        cas=chain,
-        encryption_algorithm=encryption,
-    )
-    return Pkcs12Bundle(data=data, password=password)
+    data = _build_pkcs12_data(cn, private_key, cert, chain, password, legacy=False)
+    legacy_data = _build_pkcs12_data(cn, private_key, cert, chain, password, legacy=True)
+    return Pkcs12Bundle(data=data, password=password, legacy_data=legacy_data)
 
 
 def load_pkcs12(data: bytes, password: str):

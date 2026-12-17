@@ -86,6 +86,26 @@ def test_pkcs12_round_trips(throwaway_pki):
     assert len(loaded_cas) == 2
 
 
+def test_pkcs12_builds_both_modern_and_legacy_variants_with_same_password(throwaway_pki):
+    key = pki.generate_private_key()
+    csr = pki.build_csr(key, "device-03")
+    serial = pki.generate_serial()
+    cert = pki.sign_client_cert(
+        csr, throwaway_pki["inter_cert"], throwaway_pki["inter_key"], serial, days=365
+    )
+    bundle = pki.build_pkcs12(
+        "device-03", key, cert, [throwaway_pki["inter_cert"], throwaway_pki["root_cert"]]
+    )
+    assert bundle.legacy_data is not None
+    assert bundle.legacy_data != bundle.data
+
+    for data in (bundle.data, bundle.legacy_data):
+        loaded_key, loaded_cert, loaded_cas = pki.load_pkcs12(data, bundle.password)
+        assert loaded_cert.serial_number == serial
+        assert loaded_key is not None
+        assert len(loaded_cas) == 2
+
+
 def test_serials_are_random_64bit_and_never_collide_1000_generations():
     serials = {pki.generate_serial() for _ in range(1000)}
     assert len(serials) == 1000

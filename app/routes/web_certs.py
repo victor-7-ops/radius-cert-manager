@@ -975,8 +975,10 @@ def get_router(deps, templates: Jinja2Templates) -> APIRouter:
         bundle = deps.take_android_p12(serial)
         if bundle is None:
             raise HTTPException(status.HTTP_410_GONE, "bundle already consumed or not found")
+        ua = request.headers.get("user-agent", "")
+        data = bundle.legacy_data if h.wants_legacy_pkcs12(ua) and bundle.legacy_data else bundle.data
         return Response(
-            content=bundle.data,
+            content=data,
             media_type="application/x-pkcs12",
             headers={"Content-Disposition": f'attachment; filename="{cert.cn}.p12"'},
         )

@@ -8,6 +8,7 @@ carrying its own copy.
 from __future__ import annotations
 
 import datetime
+import re
 import urllib.parse
 
 import qrcode
@@ -129,3 +130,18 @@ def require_cert_scope(admin: db.Admin, cert: db.Certificate) -> None:
 def require_unscoped(admin: db.Admin, detail: str) -> None:
     if admin.subsidiary_scope:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail)
+
+
+_ANDROID_VERSION_RE = re.compile(r"android[ /]+(\d+)")
+
+
+def wants_legacy_pkcs12(user_agent: str) -> bool:
+    """Android 12+ expects the modern AES-encrypted .p12 and silently
+    drops the private key on the legacy SHA1/3DES profile; Android below
+    12 is the reverse. An unparseable or missing version defaults to
+    modern, since that's what every other current platform (iOS, Windows,
+    recent Android) expects (confirmed live, 17 Dec 2026)."""
+    match = _ANDROID_VERSION_RE.search(user_agent.lower())
+    if not match:
+        return False
+    return int(match.group(1)) < 12
