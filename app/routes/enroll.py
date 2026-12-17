@@ -69,6 +69,28 @@ def get_router(deps) -> APIRouter:
         qr_token = auth.make_bundle_qr_token(deps.secret_key, row.cert_serial)
         return RedirectResponse(f"/certs/{row.cert_serial}/install?token={qr_token}", status_code=303)
 
+    @router.get("/.well-known/assetlinks.json")
+    def assetlinks():
+        """Android App Links verification (Round 19) -- unauthenticated,
+        static, carries the Topline Connect release signing cert's
+        SHA-256 fingerprint. Needs its own Cloudflare Access bypass
+        (certmanager-assetlinks), same as /connect/* above: without it,
+        this 302s to the Access login page instead of serving JSON, and
+        the OS silently treats that as "not verified" -- no error, the
+        link just opens a browser instead of the app."""
+        return [
+            {
+                "relation": ["delegate_permission/common.handle_all_urls"],
+                "target": {
+                    "namespace": "android_app",
+                    "package_name": "com.topline.connect",
+                    "sha256_cert_fingerprints": [
+                        "09:FD:91:40:29:1C:18:82:20:7A:DE:74:5C:ED:8B:2A:FD:D6:6D:92:1B:0C:39:6A:1E:A7:BC:37:B2:29:5D:64",
+                    ],
+                },
+            }
+        ]
+
     @router.get("/connect/{token}")
     def connect_app_link(token: str):
         """Topline Connect's own App Link path (Round 19). When the app is

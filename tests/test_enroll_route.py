@@ -139,3 +139,14 @@ def test_connect_app_link_redirects_to_enroll(app_settings, throwaway_pki, monke
     resp = anon.get(f"/connect/{token}")
     assert resp.status_code == 303
     assert resp.headers["location"] == f"/enroll/{token}"
+
+
+def test_assetlinks_json_served_unauthenticated(app_settings, throwaway_pki):
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    app = create_app(app_settings)
+    anon = TestClient(app, follow_redirects=False)
+    resp = anon.get("/.well-known/assetlinks.json")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body[0]["target"]["package_name"] == "com.topline.connect"
+    assert "sha256_cert_fingerprints" in body[0]["target"]
