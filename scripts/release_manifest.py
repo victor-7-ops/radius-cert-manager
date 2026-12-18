@@ -32,8 +32,8 @@ FILE_MAP: tuple[ReleaseFile, ...] = (
     ReleaseFile("deploy/radius/backup-restore-check.service", "/etc/systemd/system/backup-restore-check.service", "backup-restore-check.timer"),
     ReleaseFile("deploy/radius/backup-restore-check.timer", "/etc/systemd/system/backup-restore-check.timer", "backup-restore-check.timer"),
     ReleaseFile("deploy/radius/authorize_policy.py", "/opt/certmanager-agent/authorize_policy.py", ""),
-    ReleaseFile("deploy/release-drift-check.service", "/etc/systemd/system/release-drift-check.service", "release-drift-check.timer"),
-    ReleaseFile("deploy/release-drift-check.timer", "/etc/systemd/system/release-drift-check.timer", "release-drift-check.timer"),
+    ReleaseFile("deploy/radius/release-drift-check.service", "/etc/systemd/system/release-drift-check.service", "release-drift-check.timer"),
+    ReleaseFile("deploy/radius/release-drift-check.timer", "/etc/systemd/system/release-drift-check.timer", "release-drift-check.timer"),
 )
 
 
