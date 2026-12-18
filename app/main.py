@@ -67,6 +67,30 @@ def _avatar_hue(name: str) -> int:
     return sum(ord(c) for c in (name or "?")) * 37 % 360
 
 
+def _load_root_cert(pki_path):
+    """root.crt is the real self-signed Root CA. ca-chain.pem was kept as a
+    fallback for older layouts, but on the live hub it was found to
+    actually hold the intermediate cert under a misleading name (root.crt
+    existed alongside it) -- load_cert_pem only reads the first cert in
+    a file, so a wrongly-named/ordered ca-chain.pem silently produces
+    the intermediate's own thumbprint instead of the root's wherever
+    root_cert is used (TrustedRootCA pinning, .mobileconfig anchors,
+    app/root_key_check.py's absence check), defeating the whole point of
+    having it. Prefer root.crt explicitly. Single source of truth so the
+    startup check and the periodic check_health_findings job can't
+    independently disagree on which file to read (confirmed live, 18 Dec
+    2026: a duplicated, ca-chain.pem-only copy of this logic produced a
+    false "root key found" alert matching intermediate.key against the
+    intermediate cert it had loaded by mistake)."""
+    root_crt_path = pki_path / "root.crt"
+    ca_chain_path = pki_path / "ca-chain.pem"
+    if root_crt_path.exists():
+        return pki.load_cert_pem(root_crt_path)
+    elif ca_chain_path.exists():
+        return pki.load_cert_pem(ca_chain_path)
+    return None
+
+
 @dataclass
 class RouteDeps:
     require_admin: callable
@@ -165,22 +189,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     inter_cert = pki.load_cert_pem(settings.pki_path / "intermediate.crt")
     inter_key = pki.load_key_pem(settings.pki_path / "private" / "intermediate.key")
-    # root.crt is the real self-signed Root CA. ca-chain.pem was kept as a
-    # fallback for older layouts, but on the live hub it was found to
-    # actually hold the intermediate cert under a misleading name (root.crt
-    # existed alongside it) -- load_cert_pem only reads the first cert in
-    # a file, so a wrongly-named/ordered ca-chain.pem silently produces
-    # the intermediate's own thumbprint instead of the root's wherever
-    # root_cert is used (TrustedRootCA pinning, .mobileconfig anchors),
-    # defeating the whole point of having it. Prefer root.crt explicitly.
-    root_crt_path = settings.pki_path / "root.crt"
-    ca_chain_path = settings.pki_path / "ca-chain.pem"
-    if root_crt_path.exists():
-        root_cert = pki.load_cert_pem(root_crt_path)
-    elif ca_chain_path.exists():
-        root_cert = pki.load_cert_pem(ca_chain_path)
-    else:
-        root_cert = None
+    root_cert = _load_root_cert(settings.pki_path)
 
     # A (Round 13): the root CA key must never be on the same host as the
     # issuing key it signed -- see app/root_key_check.py. Never refuses to
@@ -397,11 +406,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # disagree with what a human reading the page sees -- recomputed
         # fresh here (not read from the startup-time root_key_check_result)
         # since this runs as its own periodic check, not per-request.
+        #
         session = request_scoped_db()
-        root_cert = None
-        ca_chain_path = settings.pki_path / "ca-chain.pem"
-        if ca_chain_path.exists():
-            root_cert = pki.load_cert_pem(ca_chain_path)
+        root_cert = _load_root_cert(settings.pki_path)
         rk_check = root_key_check.check_root_key_absence(settings.pki_path, root_cert) if root_cert else None
         t_status = timer_audit.read_timer_audit(settings.pki_path.parent)
         return health_findings.check_and_alert(session, rk_check, t_status, _alert)
