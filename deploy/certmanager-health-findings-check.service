@@ -1,0 +1,8 @@
+[Unit]
+Description=Alert on NEW certmanager /health page warnings
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/docker exec certmanager python -m scripts.health_findings_check

@@ -46,6 +46,7 @@ JOB_INTERVALS: dict[str, datetime.timedelta] = {
     "retention": datetime.timedelta(days=1),
     "backup": datetime.timedelta(days=1),
     "restore_check": datetime.timedelta(days=1),
+    "health_findings_check": datetime.timedelta(days=1),
 }
 
 

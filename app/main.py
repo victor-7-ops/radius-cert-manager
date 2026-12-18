@@ -27,7 +27,8 @@ from sqlalchemy.orm import Session, scoped_session
 import datetime
 import urllib.request
 
-from app import auth, cert_service, crl_health, crl_push, db, expiry_alerts, fleet_health, fleet_watch, pki, reconcile, root_key_check, site_auth, site_service
+from app import auth, cert_service, crl_health, crl_push, db, expiry_alerts, fleet_health, fleet_watch, health_findings, pki, reconcile, root_key_check, site_auth, site_service
+from app import timer_audit
 from app.config import Settings, load_settings
 from app.db import backfill_stale_crl_validity_days, init_db, make_engine, make_session_factory, run_once
 from app.routes.certs import get_router as get_certs_router
@@ -390,6 +391,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         session = request_scoped_db()
         return fleet_watch.check_and_alert(session, _alert)
 
+    def check_health_findings() -> list:
+        # Mirrors exactly what app/routes/web.py's /health page computes
+        # (root key presence, timer install audit) so this can never
+        # disagree with what a human reading the page sees -- recomputed
+        # fresh here (not read from the startup-time root_key_check_result)
+        # since this runs as its own periodic check, not per-request.
+        session = request_scoped_db()
+        root_cert = None
+        ca_chain_path = settings.pki_path / "ca-chain.pem"
+        if ca_chain_path.exists():
+            root_cert = pki.load_cert_pem(ca_chain_path)
+        rk_check = root_key_check.check_root_key_absence(settings.pki_path, root_cert) if root_cert else None
+        t_status = timer_audit.read_timer_audit(settings.pki_path.parent)
+        return health_findings.check_and_alert(session, rk_check, t_status, _alert)
+
     def send_daily_digest() -> None:
         # Deliberately NOT edge-triggered (handoff task O2's "also worth
         # adding" list) -- fleet_watch only alerts on a status
@@ -632,8 +648,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.regenerate_and_push_crl = regenerate_and_push_crl
     app.state.run_fleet_watch = run_fleet_watch
     app.state.check_expiry_alerts = check_expiry_alerts
+    app.state.check_health_findings = check_health_findings
     app.state.send_daily_digest = send_daily_digest
     app.state.send_heartbeat = send_heartbeat
+    app.state.alert = _alert
     app.state.settings = settings
     app.state.get_db_session = request_scoped_db
     app.state.git_sha = git_sha
