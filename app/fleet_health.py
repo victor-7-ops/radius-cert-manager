@@ -8,28 +8,32 @@ from __future__ import annotations
 
 import datetime
 import enum
-import os
 from dataclasses import dataclass
+from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app import cert_service, crl_health, db, site_policy
+from app import agent_bundle, cert_service, crl_health, db, site_policy
 
 CRITICAL_CERT_DAYS_REMAINING = 14
 SILENT_MISSED_INTERVALS = 3
 WARN_MISSED_INTERVALS = 1
 
-# Hub's own idea of "current". W2 (1 Dec 2026): this used to be a second
-# hand-bumped constant, duplicated from deploy/agent/site_agent.py's
-# AGENT_VERSION -- forget to bump either half and every box looks
-# "current" (or every box looks stale) regardless of what's actually
-# running. Both sides now derive from the same GIT_SHA the hub already
-# reports at startup (app/main.py): GET /api/site/agent-bundle serves it
-# as the bundle's version, the agent installs and reports back whatever
-# version it actually pulled, and this just compares against the hub's
-# own current value. One source of truth, no second constant to forget.
-CURRENT_AGENT_VERSION = os.environ.get("GIT_SHA", "unknown")
+# Hub's own idea of "current". W2 (1 Dec 2026) consolidated this onto a
+# single source of truth to stop someone forgetting to bump a hand-copied
+# constant -- but the single source it picked was the hub's own GIT_SHA,
+# which changes on every commit to this repo, including ones that touch
+# nothing a site agent pulls (confirmed live, 18 Dec 2026: a commit that
+# only replaced a static binary marked every site permanently
+# "agent_behind"). Round 20 keeps the single-source-of-truth property but
+# changes WHAT is hashed: the agent bundle's own content
+# (app/agent_bundle.py), computed once at import time since the bundle's
+# source files only change via a redeploy/restart anyway, and reused by
+# GET /api/site/agent-bundle (app/routes/site.py) so both sides always
+# agree on what "current" means without a second hand-bumped constant.
+_AGENT_SOURCE_DIR = Path(__file__).resolve().parent.parent
+CURRENT_AGENT_VERSION = agent_bundle.compute_version(_AGENT_SOURCE_DIR)
 
 
 class SiteStatus(str, enum.Enum):

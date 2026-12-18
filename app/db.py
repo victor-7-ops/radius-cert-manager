@@ -638,6 +638,17 @@ class Site(Base):
     # that was last alerted on; scripts/fleet_watch.py only alerts again
     # when the derived status changes.
 
+    # Round 20 hysteresis: a status IMPROVEMENT must read clean for two
+    # consecutive evaluations before it's announced (one noisy evaluation
+    # mid-write must not look like a real recovery); a degradation still
+    # alerts on the first observation. Counts consecutive improved-but-
+    # not-yet-announced evaluations; reset to 0 on any non-improving read.
+    pending_recovery_count: Mapped[int] = mapped_column(default=0)
+    # JSON snapshot of the signal fields (app/fleet_watch.SIGNAL_FIELDS)
+    # as of the last ANNOUNCED alert, so the next alert's message can name
+    # which field(s) actually changed instead of just a status word.
+    last_alerted_signals: Mapped[str | None] = mapped_column(String, nullable=True)
+
     # SSH push target for this site's crl.pem (app/crl_push.py), in
     # addition to the pull-based checkin loop every site already has.
     # NULL means "pull-only" -- the site waits up to
@@ -918,6 +929,8 @@ _SITE_COLUMN_MIGRATIONS = [
     ("release_drift_clean", "BOOLEAN"),
     ("release_drift_files", "VARCHAR"),
     ("release_drift_checked_at", "DATETIME"),
+    ("pending_recovery_count", "INTEGER DEFAULT 0"),
+    ("last_alerted_signals", "VARCHAR"),
 ]
 
 _AUDIT_LOG_COLUMN_MIGRATIONS = [

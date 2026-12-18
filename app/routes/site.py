@@ -6,53 +6,13 @@ Depends(deps.require_admin) anywhere in it."""
 from __future__ import annotations
 
 import datetime
-import gzip
 import hashlib
-import io
 import json
-import tarfile
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select
 
-from app import ap_secrets, cert_service, db, rate_limit, site_policy
-
-# Files a site agent needs to run itself (deploy/agent/README.md's Install
-# section) -- (source path relative to repo root, path inside the tarball).
-# Keep in sync with that README if the agent ever needs another app module.
-AGENT_BUNDLE_FILES = [
-    ("deploy/agent/site_agent.py", "site_agent.py"),
-    ("app/db.py", "app/db.py"),
-    ("app/site_policy.py", "app/site_policy.py"),
-]
-
-
-def _deterministic_tarinfo(info: tarfile.TarInfo) -> tarfile.TarInfo:
-    # Zero out everything that varies between identical requests but
-    # isn't actual content -- mtime especially, since a source file's
-    # on-disk mtime can shift across container rebuilds/checkouts even
-    # when its bytes don't. Without this, the tarball's sha256 (and so
-    # the agent's "unchanged, do nothing" check) never actually settles,
-    # which makes every single pass reinstall forever (confirmed live,
-    # 1 Dec 2026 -- two runs, zero source changes, two different hashes).
-    info.mtime = 0
-    info.uid = info.gid = 0
-    info.uname = info.gname = ""
-    return info
-
-
-def _build_agent_bundle_tarball(source_dir) -> bytes:
-    buf = io.BytesIO()
-    # gzip's own header embeds a wall-clock timestamp by default (same
-    # entropy source as the TarInfo mtime above, one level further
-    # down) -- mtime=0 here is what actually makes two builds of
-    # identical content byte-for-byte identical, not just the tar
-    # metadata around them.
-    with gzip.GzipFile(fileobj=buf, mode="wb", mtime=0) as gz:
-        with tarfile.open(fileobj=gz, mode="w|") as tar:
-            for src_rel, arcname in AGENT_BUNDLE_FILES:
-                tar.add(str(source_dir / src_rel), arcname=arcname, filter=_deterministic_tarinfo)
-    return buf.getvalue()
+from app import agent_bundle, ap_secrets, cert_service, db, rate_limit, site_policy
 
 
 def _now() -> datetime.datetime:
@@ -322,15 +282,21 @@ def get_router(deps) -> APIRouter:
         app modules it imports (W2, HANDOFF-FLEET.md's hand-copy agent
         deploy problem), tarred and signed the same way as the radius
         adapter above -- one key, one trust model, for every pull-only
-        code path a site agent has. version is the hub's own GIT_SHA, so
-        app/fleet_health.py's staleness check and this route always agree
-        on what 'current' means without a second hand-bumped constant."""
+        code path a site agent has. version is the sha256 of the bundle's
+        OWN content (Round 20, app/agent_bundle.py), not the hub's GIT_SHA
+        -- the hub's SHA moves on every commit to this repo, including
+        ones that change nothing a site agent pulls, which made every
+        site permanently "agent_behind" regardless of what was actually
+        installed. app/fleet_health.py's staleness check and this route
+        both call agent_bundle.compute_version() so they always agree on
+        what 'current' means without a second hand-bumped constant."""
         _enforce_rate_limit(site, "agent_bundle", (30, 60.0))
         session = deps.get_db_session()
 
-        content = _build_agent_bundle_tarball(deps.agent_source_dir)
+        content = agent_bundle.build_tarball(deps.agent_source_dir)
         content_sha256 = hashlib.sha256(content).hexdigest()
         etag = content_sha256
+        bundle_version = content_sha256
 
         db.audit(
             session, actor=f"site:{site.radius_cn}", action="agent_bundle.pull", target=site.radius_cn,
@@ -343,7 +309,7 @@ def get_router(deps) -> APIRouter:
 
         priv_key, _ = site_policy.get_or_create_policy_signing_key(deps.pki_path)
         envelope = site_policy.sign_code_bundle(
-            content, version=deps.git_sha, private_key=priv_key, bundle_type="agent_bundle"
+            content, version=bundle_version, private_key=priv_key, bundle_type="agent_bundle"
         )
 
         return Response(content=json.dumps(envelope).encode("utf-8"), media_type="application/json", headers={"ETag": etag})

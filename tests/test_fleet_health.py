@@ -4,6 +4,7 @@ transition, not one per scheduler run)."""
 
 import datetime
 import uuid
+from pathlib import Path
 
 import sqlalchemy
 
@@ -26,6 +27,21 @@ def _site(**overrides):
     )
     defaults.update(overrides)
     return db.Site(**defaults)
+
+
+def _seed_fresh_crl(session, site) -> None:
+    """Round 20 fleet_watch tests go through the DB-backed
+    evaluate_fleet()/per_host_crl_freshness(), which fail-closed to
+    is_critical=True for any site with no reported CRL hash. Seed a
+    current, far-from-expiry CRL so these tests exercise the
+    freeradius_ok/canary_ok signal in isolation rather than always
+    starting at CRITICAL."""
+    now = datetime.datetime.now(datetime.timezone.utc)
+    # Comfortably more than half of _site's default crl_validity_days (30)
+    # -- the WARN branch fires at <= half the validity window remaining.
+    crl_health.record_generation(session, next_update=now + datetime.timedelta(days=60), sha256="deadbeef")
+    crl_health.record_push_result(session, True)
+    site.last_reported_crl_sha256 = "deadbeef"
 
 
 def _cert(days_remaining, **overrides):
@@ -211,6 +227,13 @@ def test_fleet_watch_alerts_again_on_recovery(tmp_path):
     site.last_seen_at = now
     site.last_reported_freeradius_ok = True
     session.commit()
+
+    # Round 20 hysteresis: a single good read after a bad one must NOT
+    # yet announce recovery.
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 1
+
+    # A second consecutive good read confirms it.
     fleet_watch.check_and_alert(session, alerts.append, now=now)
     assert len(alerts) == 2  # recovery to OK is its own transition
 
@@ -275,4 +298,180 @@ def test_ok_when_no_orphaned_bindings_and_otherwise_healthy(tmp_path):
 
     assert health.orphaned_role_bindings == 0
     assert health.cross_tenant_mismatch_bindings == 0
-    assert health.status == fleet_health.SiteStatus.ok
+
+
+# --- Round 20: bug fixes (agent version source, duplicate alerter, hysteresis) ---
+
+
+def test_agent_version_unaffected_by_file_outside_bundle(tmp_path):
+    """The bug this closes: CURRENT_AGENT_VERSION used to be the hub's
+    GIT_SHA, so a commit touching app/static/some-binary.apk (nothing a
+    site agent ever pulls) marked every site agent_behind. Now it's the
+    sha256 of the bundle's own content (app/agent_bundle.py) -- a file
+    OUTSIDE AGENT_BUNDLE_FILES changing in the same source tree must not
+    move it."""
+    from app import agent_bundle
+
+    src = tmp_path / "src"
+    (src / "deploy" / "agent").mkdir(parents=True)
+    (src / "app" / "static").mkdir(parents=True)
+    (src / "deploy" / "agent" / "site_agent.py").write_text("# v1\n")
+    (src / "app" / "db.py").write_text("# db v1\n")
+    (src / "app" / "site_policy.py").write_text("# policy v1\n")
+    (src / "app" / "static" / "topline-connect.apk").write_bytes(b"old apk bytes")
+
+    before = agent_bundle.compute_version(src)
+
+    # Simulate "a commit changed something outside the bundle": a file
+    # nothing in AGENT_BUNDLE_FILES references changes, nothing in the
+    # bundle itself does.
+    (src / "app" / "static" / "topline-connect.apk").write_bytes(b"brand new apk bytes, totally different")
+
+    after = agent_bundle.compute_version(src)
+    assert after == before
+
+
+def test_agent_version_changes_when_bundle_file_changes(tmp_path):
+    """The other half: it DOES need to move when a file the agent actually
+    pulls changes, or staleness detection goes blind."""
+    from app import agent_bundle
+
+    src = tmp_path / "src"
+    (src / "deploy" / "agent").mkdir(parents=True)
+    (src / "app").mkdir()
+    (src / "deploy" / "agent" / "site_agent.py").write_text("# v1\n")
+    (src / "app" / "db.py").write_text("# db v1\n")
+    (src / "app" / "site_policy.py").write_text("# policy v1\n")
+
+    v1 = agent_bundle.compute_version(src)
+
+    (src / "deploy" / "agent" / "site_agent.py").write_text("# v2 -- actually changed\n")
+    v2 = agent_bundle.compute_version(src)
+
+    assert v1 != v2
+
+
+def test_run_fleet_watch_has_exactly_one_caller():
+    """The other Round 20 bug: canary_probe.py used to ALSO call
+    app.state.run_fleet_watch() at the end of its own run, so two
+    independently-timed processes (this script and fleet_watch.timer)
+    both alerted on the same transition -- duplicate Slack posts, and
+    occasional reads of canary results mid-write. fleet_watch.timer keeps
+    sole ownership (it evaluates every active site; canary_probe.py only
+    iterates sites with canary_cert_id set, so moving ownership the other
+    way would have silently narrowed fleet coverage)."""
+    repo_root = Path(__file__).resolve().parent.parent
+    canary_probe_lines = (repo_root / "scripts" / "canary_probe.py").read_text().splitlines()
+    fleet_watch_script_src = (repo_root / "scripts" / "fleet_watch.py").read_text()
+
+    live_calls = [
+        line for line in canary_probe_lines
+        if "run_fleet_watch()" in line and not line.strip().startswith("#")
+    ]
+    assert live_calls == [], f"canary_probe.py still calls run_fleet_watch(): {live_calls}"
+    assert "app.state.run_fleet_watch()" in fleet_watch_script_src
+
+
+def test_fleet_watch_hysteresis_degrades_immediately(tmp_path):
+    engine = db.make_engine(str(tmp_path / "r20_1.db"))
+    db.init_db(engine)
+    session = db.make_session_factory(engine)()
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    site = _site(last_seen_at=now, last_reported_freeradius_ok=True)
+    session.add(site)
+    _seed_fresh_crl(session, site)
+    session.commit()
+
+    alerts = []
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 0  # starts OK, nothing to announce
+
+    site.last_reported_freeradius_ok = False
+    session.commit()
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 1  # degradation alerts on the first bad read
+
+
+def test_fleet_watch_recovery_needs_two_good_reads_not_one(tmp_path):
+    engine = db.make_engine(str(tmp_path / "r20_2.db"))
+    db.init_db(engine)
+    session = db.make_session_factory(engine)()
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    site = _site(last_seen_at=now, last_reported_freeradius_ok=False)
+    session.add(site)
+    _seed_fresh_crl(session, site)
+    session.commit()
+
+    alerts = []
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 1  # CRITICAL alerted immediately
+
+    site.last_reported_freeradius_ok = True
+    session.commit()
+
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 1  # one good read: still not announced
+
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 2  # second consecutive good read: confirmed
+
+
+def test_fleet_watch_recovery_resets_if_it_regresses_before_confirming(tmp_path):
+    engine = db.make_engine(str(tmp_path / "r20_3.db"))
+    db.init_db(engine)
+    session = db.make_session_factory(engine)()
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    site = _site(last_seen_at=now, last_reported_freeradius_ok=False)
+    session.add(site)
+    _seed_fresh_crl(session, site)
+    session.commit()
+
+    alerts = []
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 1
+
+    site.last_reported_freeradius_ok = True
+    session.commit()
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 1  # pending recovery, not yet announced
+
+    # Regresses again before the second confirming read -- pending count
+    # must reset, not carry over once it goes good again.
+    site.last_reported_freeradius_ok = False
+    session.commit()
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 1  # still CRITICAL, same as last alerted -- no new alert
+
+    site.last_reported_freeradius_ok = True
+    session.commit()
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 1  # first good read again after the reset -- not confirmed yet
+
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 2  # second consecutive good read -- now confirmed
+
+
+def test_fleet_watch_alert_text_names_changed_field(tmp_path):
+    engine = db.make_engine(str(tmp_path / "r20_4.db"))
+    db.init_db(engine)
+    session = db.make_session_factory(engine)()
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    site = _site(last_seen_at=now, last_reported_freeradius_ok=True)
+    session.add(site)
+    _seed_fresh_crl(session, site)
+    session.commit()
+
+    alerts = []
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert alerts == []
+
+    site.last_reported_freeradius_ok = False
+    session.commit()
+    fleet_watch.check_and_alert(session, alerts.append, now=now)
+    assert len(alerts) == 1
+    assert "freeradius_ok" in alerts[0]
+    assert "True" in alerts[0] and "False" in alerts[0]

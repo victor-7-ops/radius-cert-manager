@@ -90,10 +90,17 @@ def _run(app, session, settings) -> None:
         result = canary.run_revoked_probe(site, settings.pki_path, secret, server_ip=target_host)
         canary.record_revoked_probe_result(session, site, result)
 
-    # Reuses fleet_watch's own edge-triggered dedup (Site.last_alerted_status)
-    # -- a canary-caused status change alerts exactly once, same as any
-    # other fleet_health signal, via the webhook already wired in O1.
-    app.state.run_fleet_watch()
+    # Does NOT call app.state.run_fleet_watch() here (Round 20). It used to
+    # -- a deliberate reuse of fleet_watch's edge-triggered dedup when this
+    # was the only caller -- but fleet_watch.timer now runs independently
+    # on its own 15-minute interval and both timers had converged on the
+    # same second, causing duplicate Slack alerts and status flapping
+    # (canary_probe writes canary results over ~12s; the other process's
+    # evaluation could land mid-write). fleet_watch.timer keeps sole
+    # ownership of alerting because it evaluates every active site, while
+    # this script only iterates sites with canary_cert_id set -- removing
+    # the OTHER timer instead would have silently narrowed fleet coverage
+    # to canary-configured sites only. Do not restore this call.
 
 
 if __name__ == "__main__":

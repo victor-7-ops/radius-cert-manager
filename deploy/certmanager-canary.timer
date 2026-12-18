@@ -5,11 +5,17 @@ Description=Run the certmanager synthetic auth canary on a schedule matching fle
 # Cost: one EAP-TLS handshake per site per run (eapol_test exits in well
 # under a second per site) -- same order of magnitude as a single real
 # device re-authenticating, negligible next to normal AP auth traffic.
-# Same cadence as fleet_watch.timer since canary_probe.py calls
-# run_fleet_watch() itself at the end of every run, so there's no reason
-# for these two to drift apart.
+#
+# Round 20: this no longer calls run_fleet_watch() itself (canary_probe.py),
+# so it no longer needs to run in lockstep with fleet_watch.timer -- and
+# must NOT, since both are OnUnitActiveSec=15min with no jitter and were
+# observed converging on the exact same second (03:49:18, 04:04:38,
+# 04:19:48, 04:35:28), causing fleet_watch to read canary results mid-
+# write. OnBootSec offset alone wasn't enough once both had run a few
+# times; RandomizedDelaySec keeps them from re-locking.
 OnBootSec=3min
 OnUnitActiveSec=15min
+RandomizedDelaySec=4min
 Persistent=true
 
 [Install]

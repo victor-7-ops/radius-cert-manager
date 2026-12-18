@@ -5,8 +5,15 @@ Description=Run certmanager fleet watch on a schedule comfortably shorter than a
 # Default checkin_interval_seconds is 1h (app/db.py Site.checkin_interval_seconds)
 # — this must stay comfortably shorter than the shortest site's interval,
 # or a SILENT site can go several intervals before this ever runs.
+#
+# RandomizedDelaySec (Round 20): without it this converged onto the exact
+# same second as certmanager-canary.timer (another 15min timer) after a
+# few cycles, causing duplicate alerts and a read of canary_ok mid-write.
+# Keep this smaller than canary's delay so fleet_watch tends to land after
+# the canary's own result, not jitter past it in the other direction.
 OnBootSec=2min
 OnUnitActiveSec=15min
+RandomizedDelaySec=2min
 Persistent=true
 
 [Install]
