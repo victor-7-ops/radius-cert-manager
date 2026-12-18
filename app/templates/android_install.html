@@ -157,9 +157,14 @@
   certificate in the Wi-Fi screen above no matter what you try. If that's happening to you,
   the Topline Connect app does this setup for you automatically — no menus to find.</p>
   {% if connect_url %}
-  <a class="btn btn-primary" href="{{ connect_url }}">Install Topline Connect</a>
-  <p class="muted">If the app is already installed, this opens it directly. Otherwise, contact
-  Topline IT for the install file — this app isn't distributed through an app store.</p>
+  <a class="btn btn-primary" href="/static/topline-connect.apk" download>Download Topline Connect</a>
+  <p class="muted">This app isn't on an app store — your phone may warn about installing from
+  an unknown source. That's expected; tap Install anyway.</p>
+  <p class="muted" style="margin-top:12px;">Already installed it? Copy this link and open it
+  in a new browser tab (tapping it directly from this page won't hand off to the app):</p>
+  <div class="copyrow"><code>{{ request.url.scheme }}://{{ request.url.netloc }}{{ connect_url }}</code>
+    <button class="copy-btn" type="button" onclick="copyText('{{ request.url.scheme }}://{{ request.url.netloc }}{{ connect_url }}', this)">Copy</button>
+  </div>
   {% else %}
   <button class="btn btn-primary" type="button" disabled style="opacity:.5; cursor:not-allowed;">Install Topline Connect — unavailable</button>
   <p class="muted">This certificate has no employee record on file. Contact Topline IT for now.</p>
