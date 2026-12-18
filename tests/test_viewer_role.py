@@ -31,6 +31,11 @@ _EXEMPT = {
     ("POST", "/auth/logout"),
     ("POST", auth.PASSWORD_CHANGE_PATH),
     ("POST", "/account/sessions/{session_id}/revoke"),
+    # Slack can't hold an admin/viewer session either (same reasoning as
+    # /api/site/*) -- gated instead by Slack's own request signature
+    # (app/slack_verify.py), and read-only regardless. See
+    # app/routes/slack.py / app/slack_commands.py.
+    ("POST", "/api/slack/commands"),
 }
 
 # path -> kwargs for client.request(), so a route with required

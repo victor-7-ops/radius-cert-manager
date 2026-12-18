@@ -47,6 +47,7 @@ from app.routes.web_subsidiaries import get_router as get_web_subsidiaries_route
 from app.routes.web_employees import get_router as get_web_employees_router
 from app.routes.web_renewals import get_router as get_web_renewals_router
 from app.routes.liveness import get_router as get_liveness_router
+from app.routes.slack import get_router as get_slack_router
 from app.routes.metrics import get_router as get_metrics_router
 from app.routes.network_policy import get_router as get_network_policy_router
 from app.routes.employees import get_router as get_employees_router
@@ -129,6 +130,7 @@ class RouteDeps:
     git_sha: str
     agent_source_dir: Path
     root_key_check_result: object | None
+    slack_signing_secret: str | None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -553,6 +555,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         git_sha=git_sha,
         agent_source_dir=BASE_DIR.parent,
         root_key_check_result=root_key_check_result,
+        slack_signing_secret=settings.slack_signing_secret,
     )
 
     templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
@@ -643,6 +646,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(get_web_employees_router(deps, templates))
     app.include_router(get_web_renewals_router(deps, templates))
     app.include_router(get_liveness_router(deps))
+    app.include_router(get_slack_router(deps))
     app.include_router(get_metrics_router(deps))
     app.include_router(get_network_policy_router(deps))
     app.include_router(get_employees_router(deps))

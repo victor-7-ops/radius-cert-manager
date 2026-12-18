@@ -114,6 +114,13 @@ class Settings(BaseSettings):
     # for an external check (CloudWatch Synthetics, healthchecks.io) that
     # can't hold an admin session. Unset disables the route entirely
     # (always 404), so it's opt-in, not exposed by default.
+
+    # Part 2 (deploy/SLACK-INTEGRATION-DESIGN.md): /api/slack/commands has
+    # no admin session either, same shape as liveness_token above — Slack
+    # can't hold one. Authenticity instead comes from verifying Slack's
+    # own HMAC request signature against this secret (app/slack_verify.py).
+    # Unset disables the route entirely (always 404), same opt-in pattern.
+    slack_signing_secret: str | None = None
     heartbeat_url: str | None = None
     # If set, scripts/fleet_watch.py pings this URL on every successful
     # run — a dead-man's-switch endpoint (e.g. a CloudWatch alarm fed by
