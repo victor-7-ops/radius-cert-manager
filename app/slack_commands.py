@@ -14,6 +14,7 @@ plain values).
 from __future__ import annotations
 
 import datetime
+import re
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -22,6 +23,35 @@ from app import crl_health, fleet_health, health_findings, root_key_check, timer
 from app.db import Certificate, CertStatus
 
 DEFAULT_EXPIRING_DAYS = 30
+
+# Keyword -> subcommand, for free-text phrasing ("how's the fleet doing?").
+# No LLM/API key -- a fixed admin vocabulary doesn't need one, and this stays
+# auditable (same reasoning as the read-only-only decision in this module's
+# docstring: predictable behavior over a flexible but opaque one).
+_KEYWORDS = {
+    "status": ("status", "fleet", "doing", "overview"),
+    "health": ("health", "issue", "problem", "warning", "wrong"),
+    "expiring": ("expir", "renew"),
+    "site": ("site",),
+}
+
+
+def parse_freetext(text: str) -> tuple[str, str]:
+    """Map a free-text query to (subcommand, arg). Falls back to "" (usage
+    text) when nothing matches -- never guesses into a wrong command."""
+    lowered = text.lower()
+    for subcommand, keywords in _KEYWORDS.items():
+        if any(k in lowered for k in keywords):
+            if subcommand == "expiring":
+                match = re.search(r"\d+", text)
+                return subcommand, match.group() if match else ""
+            if subcommand == "site":
+                words = text.split()
+                # drop the trigger word itself ("site freeradius1" -> "freeradius1")
+                rest = [w for w in words if w.lower() != "site"]
+                return subcommand, " ".join(rest)
+            return subcommand, ""
+    return "", ""
 
 
 def _now() -> datetime.datetime:

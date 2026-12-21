@@ -49,10 +49,27 @@ def get_router(deps) -> APIRouter:
         elif subcommand == "site":
             reply = slack_commands.cmd_site(session, arg)
         else:
-            reply = (
-                "Unknown command. Usage: /certmanager [status|health|expiring [days]|site <name>]"
-            )
+            # Not one of the known subcommands -- try free-text phrasing
+            # ("how's the fleet doing?") before giving up.
+            fallback_subcommand, fallback_arg = slack_commands.parse_freetext(text)
+            if fallback_subcommand == "status":
+                reply = slack_commands.cmd_status(session)
+            elif fallback_subcommand == "health":
+                reply = slack_commands.cmd_health(session, deps.root_cert, deps.pki_path)
+            elif fallback_subcommand == "expiring":
+                days = (
+                    int(fallback_arg)
+                    if fallback_arg.isdigit()
+                    else slack_commands.DEFAULT_EXPIRING_DAYS
+                )
+                reply = slack_commands.cmd_expiring(session, days)
+            elif fallback_subcommand == "site":
+                reply = slack_commands.cmd_site(session, fallback_arg)
+            else:
+                reply = (
+                    "Unknown command. Usage: /certmanager [status|health|expiring [days]|site <name>]"
+                )
 
-        return {"response_type": "ephemeral", "text": reply}
+        return {"response_type": "in_channel", "text": reply}
 
     return router

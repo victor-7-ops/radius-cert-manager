@@ -198,3 +198,42 @@ def test_unknown_subcommand(app_settings, throwaway_pki, monkeypatch):
     # falls through to the usage message, it never dispatches to anything
     # state-changing.
     assert "Unknown command" in resp.json()["text"]
+
+
+def test_freetext_phrasing_maps_to_status(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setenv("SLACK_SIGNING_SECRET", "test-secret")
+    from app.config import load_settings
+    app_settings = load_settings()
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    app = create_app(app_settings)
+    client = TestClient(app)
+
+    resp = _signed_request(client, "test-secret", "how's the fleet doing?")
+    assert resp.status_code == 200
+    assert "Fleet:" in resp.json()["text"]
+
+
+def test_freetext_phrasing_maps_to_site(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setenv("SLACK_SIGNING_SECRET", "test-secret")
+    from app.config import load_settings
+    app_settings = load_settings()
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    app = create_app(app_settings)
+    client = TestClient(app)
+
+    resp = _signed_request(client, "test-secret", "site 127.0.0.1")
+    assert resp.status_code == 200
+    assert "No site matching" not in resp.json()["text"]
+
+
+def test_freetext_no_match_falls_to_unknown(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setenv("SLACK_SIGNING_SECRET", "test-secret")
+    from app.config import load_settings
+    app_settings = load_settings()
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    app = create_app(app_settings)
+    client = TestClient(app)
+
+    resp = _signed_request(client, "test-secret", "what's the weather like")
+    assert resp.status_code == 200
+    assert "Unknown command" in resp.json()["text"]
