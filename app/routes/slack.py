@@ -11,9 +11,14 @@ docstring for why."""
 
 from __future__ import annotations
 
+import logging
+import time
+
 from fastapi import APIRouter, HTTPException, Request, status
 
 from app import slack_commands, slack_verify
+
+logger = logging.getLogger("certmanager")
 
 
 def get_router(deps) -> APIRouter:
@@ -30,6 +35,21 @@ def get_router(deps) -> APIRouter:
         if not slack_verify.verify_slack_signature(
             deps.slack_signing_secret, timestamp, body, signature
         ):
+            # ponytail: temporary diagnostic for Round 19 Slack setup --
+            # remove once a live /certmanager command confirms signing works.
+            try:
+                age = time.time() - int(timestamp)
+            except (TypeError, ValueError):
+                age = None
+            logger.warning(
+                "slack signature mismatch: secret_len=%d timestamp=%r age=%s "
+                "sig_prefix=%r body_len=%d",
+                len(deps.slack_signing_secret or ""),
+                timestamp,
+                age,
+                (signature or "")[:12],
+                len(body),
+            )
             raise HTTPException(status.HTTP_401_UNAUTHORIZED)
 
         form = await request.form()
