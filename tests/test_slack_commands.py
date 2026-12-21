@@ -6,12 +6,23 @@ import hashlib
 import hmac
 import time
 import urllib.parse
+import uuid
 
 from fastapi.testclient import TestClient
 
 from app import crl_health, db, pki, slack_verify
 from app.db import CertStatus
 from app.main import create_app
+
+
+def _site(**overrides):
+    defaults = dict(
+        id=str(uuid.uuid4()), name="Boracay", radius_cn="radius-boracay.internal",
+        subsidiary="Lezzgo Boracay", auth_token_hash="x", crl_validity_days=30,
+        checkin_interval_seconds=3600, is_active=True,
+    )
+    defaults.update(overrides)
+    return db.Site(**defaults)
 
 
 def _write_throwaway_pki(app_settings, throwaway_pki):
@@ -250,3 +261,50 @@ def test_freetext_no_match_falls_to_unknown(app_settings, throwaway_pki, monkeyp
     resp = _signed_request(client, "test-secret", "what's the weather like")
     assert resp.status_code == 200
     assert "Unknown command" in resp.json()["text"]
+
+
+def test_help_command(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setenv("SLACK_SIGNING_SECRET", "test-secret")
+    from app.config import load_settings
+    app_settings = load_settings()
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    app = create_app(app_settings)
+    client = TestClient(app)
+
+    resp = _signed_request(client, "test-secret", "help")
+    assert resp.status_code == 200
+    assert "/certmanager status" in resp.json()["text"]
+
+
+def test_site_command_ignores_spacing_punctuation(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setenv("SLACK_SIGNING_SECRET", "test-secret")
+    from app.config import load_settings
+    app_settings = load_settings()
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    app = create_app(app_settings)
+    client = TestClient(app)
+
+    # Seeded default site has radius_cn "127.0.0.1" -- spaced-out digits
+    # should still match once punctuation/spacing is stripped from both sides.
+    resp = _signed_request(client, "test-secret", "site 127 0 0 1")
+    assert resp.status_code == 200
+    assert "No site matching" not in resp.json()["text"]
+
+
+def test_site_command_multiple_matches_lists_names(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setenv("SLACK_SIGNING_SECRET", "test-secret")
+    from app.config import load_settings
+    app_settings = load_settings()
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    app = create_app(app_settings)
+    session = app.state.get_db_session()
+    session.add(_site(name="freeradius-a", radius_cn="radius-a.internal"))
+    session.add(_site(name="freeradius-b", radius_cn="radius-b.internal"))
+    session.commit()
+    client = TestClient(app)
+
+    resp = _signed_request(client, "test-secret", "site freeradius")
+    assert resp.status_code == 200
+    body = resp.json()["text"]
+    assert "sites match" in body
+    assert "freeradius-a" in body and "freeradius-b" in body

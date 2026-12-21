@@ -43,6 +43,8 @@ def get_router(deps) -> APIRouter:
         session = deps.get_db_session()
         if subcommand == "status" or subcommand == "":
             reply = slack_commands.cmd_status(session)
+        elif subcommand == "help":
+            reply = slack_commands.cmd_help()
         elif subcommand == "health":
             reply = slack_commands.cmd_health(session, deps.root_cert, deps.pki_path)
         elif subcommand == "expiring":
@@ -60,6 +62,8 @@ def get_router(deps) -> APIRouter:
             fallback_subcommand, fallback_arg = slack_commands.parse_freetext(text)
             if fallback_subcommand == "status":
                 reply = slack_commands.cmd_status(session)
+            elif fallback_subcommand == "help":
+                reply = slack_commands.cmd_help()
             elif fallback_subcommand == "health":
                 reply = slack_commands.cmd_health(session, deps.root_cert, deps.pki_path)
             elif fallback_subcommand == "expiring":

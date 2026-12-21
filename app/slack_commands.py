@@ -29,6 +29,7 @@ DEFAULT_EXPIRING_DAYS = 30
 # auditable (same reasoning as the read-only-only decision in this module's
 # docstring: predictable behavior over a flexible but opaque one).
 _KEYWORDS = {
+    "help": ("help", "command"),
     "status": ("status", "fleet", "doing", "overview"),
     "health": ("health", "issue", "problem", "warning", "wrong"),
     "expiring": ("expir", "renew"),
@@ -60,6 +61,18 @@ def _now() -> datetime.datetime:
 
 def _aware(dt: datetime.datetime) -> datetime.datetime:
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=datetime.timezone.utc)
+
+
+def cmd_help() -> str:
+    return (
+        "Commands:\n"
+        "  /certmanager status -- fleet summary\n"
+        "  /certmanager health -- CRL + /health warnings\n"
+        "  /certmanager expiring [days] -- certs expiring soon (default 30)\n"
+        "  /certmanager site <name> -- one site's detail\n"
+        "Free text also works, e.g. \"how's the fleet doing\", \"any issues\", "
+        "\"what's expiring in 10 days\", \"site freeradius1\"."
+    )
 
 
 def cmd_status(session: Session) -> str:
@@ -116,16 +129,24 @@ def cmd_expiring(session: Session, days: int = DEFAULT_EXPIRING_DAYS) -> str:
     return "\n".join(lines)
 
 
+def _normalize(text: str) -> str:
+    """Strip spaces/punctuation so "freeradius 2" matches "freeradius2"."""
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
 def cmd_site(session: Session, name: str) -> str:
     if not name:
         return "Usage: /certmanager site <name>"
-    needle = name.lower()
+    needle = _normalize(name)
     matches = [
         h for h in fleet_health.evaluate_fleet(session)
-        if needle in h.name.lower() or needle in h.radius_cn.lower()
+        if needle in _normalize(h.name) or needle in _normalize(h.radius_cn)
     ]
     if not matches:
         return f"No site matching \"{name}\"."
+    if len(matches) > 1:
+        names = ", ".join(h.name for h in matches)
+        return f"{len(matches)} sites match \"{name}\": {names}. Be more specific."
     health = matches[0]
     agent_version = health.agent_version or "unknown"
     agent_version = agent_version[:12] if len(agent_version) > 12 else agent_version
