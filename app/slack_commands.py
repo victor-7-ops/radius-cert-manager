@@ -127,12 +127,14 @@ def cmd_site(session: Session, name: str) -> str:
     if not matches:
         return f"No site matching \"{name}\"."
     health = matches[0]
+    agent_version = health.agent_version or "unknown"
+    agent_version = agent_version[:12] if len(agent_version) > 12 else agent_version
     lines = [
         f"{health.name} ({health.radius_cn}): {health.status.value}",
-        f"  last checkin: {health.minutes_since_checkin}min ago" if health.minutes_since_checkin is not None else "  never checked in",
+        f"  last checkin: {round(health.minutes_since_checkin)}min ago" if health.minutes_since_checkin is not None else "  never checked in",
         f"  freeradius_ok: {health.freeradius_ok}",
-        f"  CRL hours remaining: {health.crl_hours_remaining}",
-        f"  server cert days remaining: {health.server_cert_days_remaining}",
-        f"  agent version: {health.agent_version} (behind: {health.agent_behind})",
+        f"  CRL hours remaining: {round(health.crl_hours_remaining)}" if health.crl_hours_remaining is not None else "  CRL hours remaining: unknown",
+        f"  server cert days remaining: {round(health.server_cert_days_remaining)}" if health.server_cert_days_remaining is not None else "  server cert days remaining: unknown",
+        f"  agent version: {agent_version} (behind: {health.agent_behind})",
     ]
     return "\n".join(lines)
