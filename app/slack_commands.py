@@ -75,6 +75,19 @@ def cmd_help() -> str:
     )
 
 
+def _site_detail_lines(health) -> list[str]:
+    agent_version = health.agent_version or "unknown"
+    agent_version = agent_version[:12] if len(agent_version) > 12 else agent_version
+    return [
+        f"{health.name} ({health.radius_cn}): {health.status.value}",
+        f"  last checkin: {round(health.minutes_since_checkin)}min ago" if health.minutes_since_checkin is not None else "  never checked in",
+        f"  freeradius_ok: {health.freeradius_ok}",
+        f"  CRL hours remaining: {round(health.crl_hours_remaining)}" if health.crl_hours_remaining is not None else "  CRL hours remaining: unknown",
+        f"  server cert days remaining: {round(health.server_cert_days_remaining)}" if health.server_cert_days_remaining is not None else "  server cert days remaining: unknown",
+        f"  agent version: {agent_version} (behind: {health.agent_behind})",
+    ]
+
+
 def cmd_status(session: Session) -> str:
     results = fleet_health.evaluate_fleet(session)
     if not results:
@@ -83,11 +96,11 @@ def cmd_status(session: Session) -> str:
     for h in results:
         counts[h.status.value] = counts.get(h.status.value, 0) + 1
     summary = ", ".join(f"{n} {status}" for status, n in sorted(counts.items()))
-    lines = [f"Fleet: {summary}"]
+    lines = [f"Fleet: {summary}", ""]
     for h in results:
-        if h.status != fleet_health.SiteStatus.ok:
-            lines.append(f"  {h.name} ({h.radius_cn}): {h.status.value}")
-    return "\n".join(lines)
+        lines.extend(_site_detail_lines(h))
+        lines.append("")
+    return "\n".join(lines).rstrip()
 
 
 def cmd_health(session: Session, root_cert, pki_path) -> str:
@@ -147,15 +160,4 @@ def cmd_site(session: Session, name: str) -> str:
     if len(matches) > 1:
         names = ", ".join(h.name for h in matches)
         return f"{len(matches)} sites match \"{name}\": {names}. Be more specific."
-    health = matches[0]
-    agent_version = health.agent_version or "unknown"
-    agent_version = agent_version[:12] if len(agent_version) > 12 else agent_version
-    lines = [
-        f"{health.name} ({health.radius_cn}): {health.status.value}",
-        f"  last checkin: {round(health.minutes_since_checkin)}min ago" if health.minutes_since_checkin is not None else "  never checked in",
-        f"  freeradius_ok: {health.freeradius_ok}",
-        f"  CRL hours remaining: {round(health.crl_hours_remaining)}" if health.crl_hours_remaining is not None else "  CRL hours remaining: unknown",
-        f"  server cert days remaining: {round(health.server_cert_days_remaining)}" if health.server_cert_days_remaining is not None else "  server cert days remaining: unknown",
-        f"  agent version: {agent_version} (behind: {health.agent_behind})",
-    ]
-    return "\n".join(lines)
+    return "\n".join(_site_detail_lines(matches[0]))
