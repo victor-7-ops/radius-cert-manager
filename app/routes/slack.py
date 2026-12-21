@@ -11,6 +11,8 @@ docstring for why."""
 
 from __future__ import annotations
 
+import re
+
 from fastapi import APIRouter, HTTPException, Request, status
 
 from app import slack_commands, slack_verify
@@ -44,7 +46,11 @@ def get_router(deps) -> APIRouter:
         elif subcommand == "health":
             reply = slack_commands.cmd_health(session, deps.root_cert, deps.pki_path)
         elif subcommand == "expiring":
-            days = int(arg) if arg.strip().isdigit() else slack_commands.DEFAULT_EXPIRING_DAYS
+            # Accept both the exact form ("expiring 10") and a loose phrase
+            # after it ("expiring in 10 days?") -- pull the first number
+            # out of whatever follows, rather than requiring a bare digit.
+            match = re.search(r"\d+", arg)
+            days = int(match.group()) if match else slack_commands.DEFAULT_EXPIRING_DAYS
             reply = slack_commands.cmd_expiring(session, days)
         elif subcommand == "site":
             reply = slack_commands.cmd_site(session, arg)

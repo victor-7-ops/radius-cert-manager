@@ -171,6 +171,19 @@ def test_expiring_command_no_certs(app_settings, throwaway_pki, monkeypatch):
     assert "No active certificates expiring" in resp.json()["text"]
 
 
+def test_expiring_command_with_loose_phrase_extracts_days(app_settings, throwaway_pki, monkeypatch):
+    monkeypatch.setenv("SLACK_SIGNING_SECRET", "test-secret")
+    from app.config import load_settings
+    app_settings = load_settings()
+    _write_throwaway_pki(app_settings, throwaway_pki)
+    app = create_app(app_settings)
+    client = TestClient(app)
+
+    resp = _signed_request(client, "test-secret", "expiring in 10 days?")
+    assert resp.status_code == 200
+    assert "within 10 days" in resp.json()["text"]
+
+
 def test_site_command_no_match(app_settings, throwaway_pki, monkeypatch):
     monkeypatch.setenv("SLACK_SIGNING_SECRET", "test-secret")
     from app.config import load_settings
